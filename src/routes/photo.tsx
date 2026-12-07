@@ -73,9 +73,11 @@ function PhotoCounting() {
   const [preview, setPreview] = useState("");
   const [entries, setEntries] = useState<SpeciesCount[]>([]);
   const [detections, setDetections] = useState<Detection[]>([]);
-  const [minConf, setMinConf] = useState(0.25);
+  const [minConf, setMinConf] = useState(0.15);
   const [boxMode, setBoxMode] = useState<BoxMode>("compact");
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [addPinMode, setAddPinMode] = useState(false);
+  const [pinSpecies, setPinSpecies] = useState<Species>("sheep");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -252,6 +254,30 @@ function PhotoCounting() {
     }
   }
 
+  function addManualPin(e: React.MouseEvent<HTMLDivElement>) {
+    if (!addPinMode) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const cx = (e.clientX - rect.left) / rect.width;
+    const cy = (e.clientY - rect.top) / rect.height;
+    const halfW = 0.045;
+    const halfH = 0.065;
+    const next: Detection = {
+      bbox: [
+        Math.max(0, cx - halfW),
+        Math.max(0, cy - halfH),
+        Math.min(1, cx + halfW),
+        Math.min(1, cy + halfH),
+      ],
+      species: pinSpecies,
+      confidence: 1,
+      trackId: Date.now(),
+    };
+    const updated = [...detections, next];
+    setDetections(updated);
+    syncEntriesFromDetections(updated.filter((d) => d.confidence >= minConf));
+  }
+
   function removeDetection(target: Detection) {
     const updated = detections.filter((d) => d !== target);
     setDetections(updated);
@@ -365,7 +391,10 @@ function PhotoCounting() {
             }}
           >
             {preview ? (
-              <div className="relative inline-block max-w-full leading-none">
+              <div
+                onClick={addManualPin}
+                className={`relative inline-block max-w-full leading-none ${addPinMode ? "cursor-crosshair" : ""}`}
+              >
                 <img
                   src={preview}
                   alt="Сонгосон бэлчээрийн зураг"
@@ -378,7 +407,7 @@ function PhotoCounting() {
 
                 {/* Pixel-exact detections overlay */}
                 {boxMode !== "hidden" && visibleDetections.length > 0 && (
-                  <div className="absolute inset-0">
+                  <div className={`absolute inset-0 ${addPinMode ? "pointer-events-none" : ""}`}>
                     {visibleDetections.map((d, i) => {
                       const [x1, y1, x2, y2] = d.bbox;
                       const left = `${Math.min(x1, x2) * 100}%`;
@@ -472,19 +501,36 @@ function PhotoCounting() {
                 <input
                   id="conf-slider"
                   type="range"
-                  min={15}
+                  min={10}
                   max={75}
                   step={5}
                   value={Math.round(minConf * 100)}
                   onChange={(e) => changeMinConf(Number(e.target.value) / 100)}
-                  className="h-1.5 w-28 accent-primary cursor-pointer"
+                  className="h-1.5 w-24 accent-primary cursor-pointer"
                 />
                 <span className="text-muted-foreground tabular-nums">
                   ({visibleDetections.length}/{detections.length})
                 </span>
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!addPinMode && detections.length > 0) {
+                      setPinSpecies(detections[0].species);
+                    }
+                    setAddPinMode(!addPinMode);
+                  }}
+                  className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                    addPinMode
+                      ? "bg-emerald-600 text-white"
+                      : "border text-foreground hover:bg-secondary"
+                  }`}
+                  title="Дутуу танигдсан мал дээр зураг дээр дарж нэмэх"
+                >
+                  <Plus className="h-3 w-3" /> {addPinMode ? "Зураг дээр дарна уу…" : "Мал нэмэх"}
+                </button>
                 <button
                   type="button"
                   onClick={() => setBoxMode("compact")}
@@ -505,7 +551,7 @@ function PhotoCounting() {
                       : "text-muted-foreground hover:bg-secondary"
                   }`}
                 >
-                  <Eye className="h-3 w-3" /> Бүтэн шошго
+                  <Eye className="h-3 w-3" /> Шошго
                 </button>
                 <button
                   type="button"

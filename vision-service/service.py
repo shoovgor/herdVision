@@ -37,12 +37,16 @@ CANONICAL_MAP = {
     "camel": "camel",
 }
 
-CONF = float(os.getenv("CONF", "0.20"))
+CONF = float(os.getenv("CONF", "0.15"))
+PHOTO_IOU = float(os.getenv("PHOTO_IOU", "0.65"))
 MATCH_DIST = float(os.getenv("MATCH_DIST", "0.08"))  # keep equal to VISION.FUSION_MATCH_DIST
 OCCLUSION_OVERLAP = float(os.getenv("OCCLUSION_OVERLAP", "0.15"))
 CLS_CHECK_BELOW = float(os.getenv("CLS_CHECK_BELOW", "0.45"))  # re-classify crops under this confidence
 USE_OBB = os.getenv("USE_OBB", "0") == "1"  # drone / top-down shots only
-MODEL_NAME = os.getenv("YOLO_MODEL", "yolov8m-worldv2.pt")  # Higher accuracy model
+MODEL_NAME = os.getenv("YOLO_MODEL", "yolov8m-worldv2.pt")
+COCO_MODEL_NAME = os.getenv("COCO_MODEL", "yolo11x.pt")
+COCO_LIVESTOCK = {17: "horse", 18: "sheep", 19: "cow"}
+EXTRA_CLASSES = ["goat", "kid", "billy", "camel"]
 
 # ---- models -------------------------------------------------------------------
 def load_detector():
@@ -54,7 +58,16 @@ def load_detector():
     m.set_classes(CLASSES)
     return m
 
+def load_coco_photo_detector():
+    for name in (COCO_MODEL_NAME, "yolo11l.pt", "yolo11m.pt"):
+        try:
+            return YOLO(name)
+        except Exception:
+            continue
+    return None
+
 det = {"primary": load_detector()}
+coco_photo = load_coco_photo_detector()
 seg = YOLO("yolo11n-seg.pt")
 cls = YOLO("yolo11n-cls.pt")
 obb = YOLO("yolo11n-obb.pt") if USE_OBB else None
@@ -96,23 +109,130 @@ def iou_mask(a, b):
     return inter / max(1, a.sum())
 
 
+def box_iou(a, b):
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    if inter <= 0:
+        return 0.0
+    area_a = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+    area_b = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    return inter / max(1e-6, area_a + area_b - inter)
+
+
+def nms_merge(items, iou_thresh=0.62):
+    items = sorted(items, key=lambda d: d["confidence"], reverse=True)
+    kept = []
+    for cand in items:
+        cb = cand["bbox"]
+        c_area = max(1e-6, (cb[2] - cb[0]) * (cb[3] - cb[1]))
+        dup = False
+        for k in kept:
+            if box_iou(cb, k["bbox"]) > iou_thresh:
+                dup = True
+                break
+            if cand["class"] == k["class"]:
+                ix = max(0.0, min(cb[2], k["bbox"][2]) - max(cb[0], k["bbox"][0]))
+                iy = max(0.0, min(cb[3], k["bbox"][3]) - max(cb[1], k["bbox"][1]))
+                k_area = max(1e-6, (k["bbox"][2] - k["bbox"][0]) * (k["bbox"][3] - k["bbox"][1]))
+                if (ix * iy) / c_area > 0.90 and (c_area / k_area) > 0.65:
+                    dup = True
+                    break
+        if not dup:
+            kept.append(cand)
+    return kept
+
+
+def analyse_photo(img: np.ndarray):
+    """High-recall crowded-herd photo pipeline: YOLO11x full + 2x2 tiled inference + YOLO-World goat/camel."""
+    h, w = img.shape[:2]
+    candidates = []
+
+    if coco_photo is not None:
+        # 1. Full-frame high-res pass (strong on foreground/midground sheep, cows, horses)
+        r_full = coco_photo.predict(
+            img, classes=list(COCO_LIVESTOCK.keys()), conf=CONF, iou=PHOTO_IOU, imgsz=1280, max_det=300, verbose=False
+        )[0]
+        full_boxes = []
+        if r_full.boxes is not None:
+            for i in range(len(r_full.boxes)):
+                bbox = r_full.boxes.xyxy[i].tolist()
+                label = COCO_LIVESTOCK[int(r_full.boxes.cls[i])]
+                conf = float(r_full.boxes.conf[i])
+                full_boxes.append(bbox)
+                candidates.append({"bbox": bbox, "class": label, "confidence": conf})
+
+        # 2. 2x2 overlapping tiles to zoom into distant blurry background sheep & occluded lambs
+        ov = 0.25
+        xs = [(0, int(w * (0.5 + ov / 2))), (int(w * (0.5 - ov / 2)), w)]
+        ys = [(0, int(h * (0.5 + ov / 2))), (int(h * (0.5 - ov / 2)), h)]
+        margin = 12
+        for x0, x1 in xs:
+            for y0, y1 in ys:
+                tile = img[y0:y1, x0:x1]
+                r_tile = coco_photo.predict(
+                    tile, classes=list(COCO_LIVESTOCK.keys()), conf=max(CONF, 0.16), iou=PHOTO_IOU, imgsz=960, max_det=200, verbose=False
+                )[0]
+                if r_tile.boxes is None:
+                    continue
+                for i in range(len(r_tile.boxes)):
+                    tx1, ty1, tx2, ty2 = r_tile.boxes.xyxy[i].tolist()
+                    # Skip partial boxes clipped by an internal tile seam
+                    touches_seam = (
+                        (x0 > 0 and tx1 < margin)
+                        or (x1 < w and tx2 > (x1 - x0) - margin)
+                        or (y0 > 0 and ty1 < margin)
+                        or (y1 < h and ty2 > (y1 - y0) - margin)
+                    )
+                    gx1, gy1, gx2, gy2 = tx1 + x0, ty1 + y0, tx2 + x0, ty2 + y0
+                    if touches_seam and any(box_iou([gx1, gy1, gx2, gy2], fb) > 0.35 for fb in full_boxes):
+                        continue
+                    label = COCO_LIVESTOCK[int(r_tile.boxes.cls[i])]
+                    conf = float(r_tile.boxes.conf[i])
+                    candidates.append({"bbox": [gx1, gy1, gx2, gy2], "class": label, "confidence": conf})
+
+    # 3. YOLO-World pass for non-COCO species (goat, camel) + fallback if coco_photo unavailable
+    world = get_detector("primary")
+    r_w = world.predict(img, conf=max(CONF, 0.22), iou=0.60, imgsz=1024, agnostic_nms=True, max_det=300, verbose=False)[0]
+    if r_w.boxes is not None:
+        for i in range(len(r_w.boxes)):
+            bbox = r_w.boxes.xyxy[i].tolist()
+            raw = CLASSES[int(r_w.boxes.cls[i])]
+            label = CANONICAL_MAP.get(raw, raw)
+            conf = float(r_w.boxes.conf[i])
+            if coco_photo is not None and label in ("sheep", "cow", "horse"):
+                # Keep YOLO-World detection only if COCO missed this region completely
+                if any(box_iou(bbox, c["bbox"]) > 0.30 for c in candidates):
+                    continue
+            elif coco_photo is not None and label in ("goat", "camel"):
+                # Do not override a high-confidence COCO sheep/cow/horse box with a low-confidence goat guess
+                if any(box_iou(bbox, c["bbox"]) > 0.45 and c["confidence"] >= conf for c in candidates):
+                    continue
+            candidates.append({"bbox": bbox, "class": label, "confidence": conf})
+
+    merged = nms_merge(candidates, iou_thresh=0.62)
+    out = [
+        {
+            "bbox": d["bbox"],
+            "class": d["class"],
+            "confidence": d["confidence"],
+            "track_id": idx + 1,
+            "mask": None,
+            "depth_rank": idx,
+            "occluded": False,
+        }
+        for idx, d in enumerate(merged)
+    ]
+    return out, w, h
+
+
 def analyse(cam: str, img: np.ndarray, is_photo: bool = False):
+    if is_photo:
+        return analyse_photo(img)
+
     h, w = img.shape[:2]
     model = get_detector(cam)
-
-    # For static photos, use high-res predict with class-agnostic NMS so synonyms ("sheep" + "lamb") never double-box
-    if is_photo:
-        r = model.predict(
-            img,
-            conf=CONF,
-            iou=0.50,
-            imgsz=1280,
-            agnostic_nms=True,
-            max_det=300,
-            verbose=False,
-        )[0]
-    else:
-        r = model.track(img, persist=True, tracker="bytetrack.yaml", conf=CONF, iou=0.50, agnostic_nms=True, verbose=False)[0]
+    r = model.track(img, persist=True, tracker="bytetrack.yaml", conf=CONF, iou=0.55, agnostic_nms=True, verbose=False)[0]
 
     boxes = r.boxes
     out = []
@@ -171,10 +291,6 @@ def analyse(cam: str, img: np.ndarray, is_photo: bool = False):
                 occluded |= ix / max(1, (x2 - x1) * (y2 - y1)) > OCCLUSION_OVERLAP
         out.append({
             "bbox": [x1, y1, x2, y2], "class": label, "confidence": conf,
-            "track_id": int(boxes.id[i]) if (boxes.id is not None and not is_photo) else (i + 1),
-            "mask": polys[i], "depth_rank": int(rank[i]), "occluded": bool(occluded),
-        })
-    return out, w, h
             "track_id": int(boxes.id[i]) if boxes.id is not None else None,
             "mask": polys[i], "depth_rank": int(rank[i]), "occluded": bool(occluded),
         })
