@@ -100,11 +100,19 @@ def analyse(cam: str, img: np.ndarray, is_photo: bool = False):
     h, w = img.shape[:2]
     model = get_detector(cam)
 
-    # For static photos, use high-res predict without ByteTrack persistent state
+    # For static photos, use high-res predict with class-agnostic NMS so synonyms ("sheep" + "lamb") never double-box
     if is_photo:
-        r = model.predict(img, conf=CONF, imgsz=1024, verbose=False)[0]
+        r = model.predict(
+            img,
+            conf=CONF,
+            iou=0.50,
+            imgsz=1280,
+            agnostic_nms=True,
+            max_det=300,
+            verbose=False,
+        )[0]
     else:
-        r = model.track(img, persist=True, tracker="bytetrack.yaml", conf=CONF, verbose=False)[0]
+        r = model.track(img, persist=True, tracker="bytetrack.yaml", conf=CONF, iou=0.50, agnostic_nms=True, verbose=False)[0]
 
     boxes = r.boxes
     out = []

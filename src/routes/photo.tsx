@@ -4,6 +4,8 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  Eye,
+  EyeOff,
   Home,
   ImagePlus,
   LoaderCircle,
@@ -14,11 +16,10 @@ import {
   Save,
   ScanSearch,
   Settings2,
-  Sparkles,
+  SlidersHorizontal,
   TriangleAlert,
   Upload,
   Wifi,
-  WifiOff,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -28,8 +29,19 @@ import { formatSupabaseError, saveRecord } from "@/lib/records";
 import { PHOTO, normalizeResult, validatePhoto, type PastureResult } from "@/lib/pasture/schema";
 import { HttpInferenceClient, normalizeServiceUrl } from "@/lib/vision/client";
 import { detectPastureAnimalsInBrowser } from "@/lib/vision/browserDetector";
+import { dedupDetections } from "@/lib/vision/postprocess";
 import { SPECIES_LABEL, STORAGE_KEYS } from "@/lib/vision/constants";
 import type { Detection, Species } from "@/lib/vision/types";
+
+const SPECIES_STYLE: Record<Species, { border: string; hoverBg: string; badge: string }> = {
+  sheep: { border: "border-emerald-400", hoverBg: "hover:bg-emerald-400/15", badge: "bg-emerald-600/90" },
+  horse: { border: "border-amber-400", hoverBg: "hover:bg-amber-400/15", badge: "bg-amber-600/90" },
+  cattle: { border: "border-sky-400", hoverBg: "hover:bg-sky-400/15", badge: "bg-sky-600/90" },
+  goat: { border: "border-violet-400", hoverBg: "hover:bg-violet-400/15", badge: "bg-violet-600/90" },
+  camel: { border: "border-orange-400", hoverBg: "hover:bg-orange-400/15", badge: "bg-orange-600/90" },
+};
+
+type BoxMode = "compact" | "labels" | "hidden";
 
 const SPECIES_OPTIONS = [
   { key: "Адуу", label: "Адуу (Horse)" },
@@ -61,6 +73,9 @@ function PhotoCounting() {
   const [preview, setPreview] = useState("");
   const [entries, setEntries] = useState<SpeciesCount[]>([]);
   const [detections, setDetections] = useState<Detection[]>([]);
+  const [minConf, setMinConf] = useState(0.25);
+  const [boxMode, setBoxMode] = useState<BoxMode>("compact");
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [notes, setNotes] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -105,15 +120,14 @@ function PhotoCounting() {
     }
   }
 
-  function applyDetections(dets: Detection[]) {
-    setDetections(dets);
-    if (dets.length === 0) {
-      setError("Зурагт мал, амьтан илэрсэнгүй. Зургийг шалгах эсвэл гараар тоог бүртгэнэ үү.");
+  function syncEntriesFromDetections(active: Detection[], updateNote = false) {
+    if (active.length === 0) {
+      setEntries([]);
       return;
     }
 
     const grouped: Record<string, { count: number; confs: number[] }> = {};
-    for (const d of dets) {
+    for (const d of active) {
       const name = SPECIES_LABEL[d.species] || "Тодорхойгүй мал";
       if (!grouped[name]) grouped[name] = { count: 0, confs: [] };
       grouped[name].count += 1;
@@ -122,12 +136,35 @@ function PhotoCounting() {
 
     const newEntries: SpeciesCount[] = Object.entries(grouped).map(([species, data]) => {
       const avg = data.confs.reduce((a, b) => a + b, 0) / data.confs.length;
-      const confidence: "high" | "medium" | "low" = avg >= 0.75 ? "high" : avg >= 0.5 ? "medium" : "low";
+      const confidence: "high" | "medium" | "low" = avg >= 0.6 ? "high" : avg >= 0.4 ? "medium" : "low";
       return { species, count: data.count, confidence };
     });
 
     setEntries(newEntries);
-    setNotes((prev) => (prev ? prev : `Автоматаар ${dets.length} мал илрүүлж тоолов.`));
+    if (updateNote) {
+      setNotes((prev) => (prev ? prev : `Автоматаар ${active.length} мал илрүүлж тоолов.`));
+    }
+  }
+
+  function applyDetections(dets: Detection[], threshold = minConf) {
+    const cleaned = dedupDetections(dets);
+    setDetections(cleaned);
+    setHoveredIdx(null);
+    if (cleaned.length === 0) {
+      setEntries([]);
+      setError("Зурагт мал, амьтан илэрсэнгүй. Зургийг шалгах эсвэл гараар тоог бүртгэнэ үү.");
+      return;
+    }
+
+    const active = cleaned.filter((d) => d.confidence >= threshold);
+    syncEntriesFromDetections(active, true);
+  }
+
+  function changeMinConf(next: number) {
+    setMinConf(next);
+    if (detections.length > 0) {
+      syncEntriesFromDetections(detections.filter((d) => d.confidence >= next));
+    }
   }
 
   /** Run simulated detection on photo for quick testing or offline fallback */
@@ -215,9 +252,11 @@ function PhotoCounting() {
     }
   }
 
-  function removeDetection(index: number) {
-    const updated = detections.filter((_, i) => i !== index);
-    applyDetections(updated);
+  function removeDetection(target: Detection) {
+    const updated = detections.filter((d) => d !== target);
+    setDetections(updated);
+    setHoveredIdx(null);
+    syncEntriesFromDetections(updated.filter((d) => d.confidence >= minConf));
   }
 
   function addSpecies(species: string) {
@@ -270,6 +309,7 @@ function PhotoCounting() {
     }
   }
 
+  const visibleDetections = detections.filter((d) => d.confidence >= minConf);
   const result = buildResult();
   const total = result?.animals.reduce((n, a) => n + a.count, 0) ?? 0;
   const availableSpecies = SPECIES_OPTIONS.filter((s) => !entries.some((e) => e.species === s.key));
@@ -325,46 +365,65 @@ function PhotoCounting() {
             }}
           >
             {preview ? (
-              <div className="relative inline-block max-h-[540px] min-h-80 w-full overflow-hidden">
+              <div className="relative inline-block max-w-full leading-none">
                 <img
                   src={preview}
                   alt="Сонгосон бэлчээрийн зураг"
-                  className="max-h-[540px] min-h-80 w-full object-contain"
+                  className="block max-h-[560px] max-w-full h-auto w-auto select-none"
                   onError={() => {
                     setFile(null);
                     setError("Зургийг нээж чадсангүй. Өөр зураг сонгоно уу.");
                   }}
                 />
 
-                {/* Detections overlay */}
-                {detections.length > 0 && (
+                {/* Pixel-exact detections overlay */}
+                {boxMode !== "hidden" && visibleDetections.length > 0 && (
                   <div className="absolute inset-0">
-                    {detections.map((d, i) => {
+                    {visibleDetections.map((d, i) => {
                       const [x1, y1, x2, y2] = d.bbox;
                       const left = `${Math.min(x1, x2) * 100}%`;
                       const top = `${Math.min(y1, y2) * 100}%`;
                       const width = `${Math.abs(x2 - x1) * 100}%`;
                       const height = `${Math.abs(y2 - y1) * 100}%`;
                       const label = SPECIES_LABEL[d.species] || d.species;
+                      const style = SPECIES_STYLE[d.species] ?? SPECIES_STYLE.sheep;
+                      const isLowConf = d.confidence < 0.4;
+                      const isHovered = hoveredIdx === i;
+                      const dimmed = hoveredIdx !== null && !isHovered;
+
                       return (
                         <div
-                          key={i}
+                          key={`${d.trackId ?? i}-${x1}-${y1}`}
                           style={{ left, top, width, height }}
-                          className="group absolute rounded border-2 border-emerald-400 bg-emerald-500/15 shadow-sm transition-all hover:border-emerald-300"
+                          onMouseEnter={() => setHoveredIdx(i)}
+                          onMouseLeave={() => setHoveredIdx(null)}
+                          className={`group absolute rounded-[3px] border-[1.5px] transition-all ${style.border} ${style.hoverBg} ${
+                            isLowConf ? "border-dashed" : "border-solid"
+                          } ${isHovered ? "z-20 ring-2 ring-white/80" : "z-10"} ${dimmed ? "opacity-45" : "opacity-100"}`}
                         >
-                          <span className="absolute -top-5 left-0 flex items-center gap-1 whitespace-nowrap rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow">
-                            {label} {Math.round(d.confidence * 100)}%
-                            <button
-                              type="button"
-                              title="Энэ хүрээг хасах"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                removeDetection(i);
-                              }}
-                              className="ml-1 rounded px-0.5 text-xs text-white/80 hover:bg-emerald-700 hover:text-white"
-                            >
-                              ×
-                            </button>
+                          <span
+                            className={`absolute left-0.5 top-0.5 flex items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-[2px] ${style.badge}`}
+                          >
+                            {boxMode === "labels" || isHovered ? (
+                              <>
+                                <span className="opacity-80">#{i + 1}</span>
+                                <span>{label}</span>
+                                <span>{Math.round(d.confidence * 100)}%</span>
+                                <button
+                                  type="button"
+                                  title="Энэ хүрээг хасах"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    removeDetection(d);
+                                  }}
+                                  className="ml-0.5 rounded px-1 text-xs leading-none text-white/90 hover:bg-black/30 hover:text-white"
+                                >
+                                  ×
+                                </button>
+                              </>
+                            ) : (
+                              <span>#{i + 1}</span>
+                            )}
                           </span>
                         </div>
                       );
@@ -386,7 +445,7 @@ function PhotoCounting() {
               <Button
                 variant="secondary"
                 size="icon"
-                className="absolute right-3 top-3 z-10"
+                className="absolute right-3 top-3 z-30"
                 title="Зураг арилгах"
                 aria-label="Зураг арилгах"
                 onClick={() => {
@@ -401,6 +460,67 @@ function PhotoCounting() {
               </Button>
             )}
           </div>
+
+          {/* Box display & confidence controls */}
+          {detections.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card/80 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center gap-2.5">
+                <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
+                <label htmlFor="conf-slider" className="font-medium text-foreground whitespace-nowrap">
+                  Итгэлцэл: {Math.round(minConf * 100)}%+
+                </label>
+                <input
+                  id="conf-slider"
+                  type="range"
+                  min={15}
+                  max={75}
+                  step={5}
+                  value={Math.round(minConf * 100)}
+                  onChange={(e) => changeMinConf(Number(e.target.value) / 100)}
+                  className="h-1.5 w-28 accent-primary cursor-pointer"
+                />
+                <span className="text-muted-foreground tabular-nums">
+                  ({visibleDetections.length}/{detections.length})
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setBoxMode("compact")}
+                  className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                    boxMode === "compact"
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-secondary"
+                  }`}
+                >
+                  Цэвэр (#1)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBoxMode("labels")}
+                  className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                    boxMode === "labels"
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-secondary"
+                  }`}
+                >
+                  <Eye className="h-3 w-3" /> Бүтэн шошго
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBoxMode("hidden")}
+                  className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                    boxMode === "hidden"
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-secondary"
+                  }`}
+                >
+                  <EyeOff className="h-3 w-3" /> Нуух
+                </button>
+              </div>
+            </div>
+          )}
 
           {file && (
             <div className="flex flex-wrap items-center gap-3">
@@ -524,9 +644,9 @@ function PhotoCounting() {
 
           {error && <p role="alert" className="break-words rounded-lg bg-destructive/10 p-4 text-sm text-destructive">{error}</p>}
 
-          {detections.length > 0 && (
+          {visibleDetections.length > 0 && (
             <p className="flex items-center gap-2 text-sm text-success font-medium">
-              <CheckCircle2 className="h-4 w-4" /> Нийт {detections.length} мал амжилттай илрүүлж хүрээллээ. Доорх хүснэгтэд засаж тохируулж болно.
+              <CheckCircle2 className="h-4 w-4" /> Нийт {visibleDetections.length} мал амжилттай илрүүлж хүрээллээ. Хүрээ дээр хулгана аваачиж шалгах эсвэл × дарж хасаж болно.
             </p>
           )}
 
