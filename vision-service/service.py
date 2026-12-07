@@ -1,0 +1,279 @@
+"""
+HerdVision vision service: YOLO-World detect + YOLO-seg masks + Depth Anything order
++ YOLO-cls species check + ByteTrack per camera + dual-camera ground-plane fusion.
+
+Run (Colab, GPU runtime):
+    !pip install -r requirements.txt
+    !python service.py   # starts on :8000 and prints an ngrok URL if NGROK_AUTHTOKEN is set
+
+Endpoints (contract mirrored in src/lib/vision/client.ts):
+    POST /detect       image, camera, timestamp
+    POST /detect_pair  image_a, image_b, timestamp, calibration (JSON {primary:[[x,y]x4], secondary:[[x,y]x4]}, 0..1)
+    POST /calibrate    calibration (JSON) - stored and used when detect_pair omits it
+    GET  /health
+"""
+import io, json, os, time
+import numpy as np
+import cv2
+from PIL import Image
+from fastapi import FastAPI, File, Form, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from scipy.optimize import linear_sum_assignment
+from ultralytics import YOLO
+
+CLASSES = [
+    "sheep", "lamb", "ram", "ewe",
+    "cow", "cattle", "calf", "bull", "ox",
+    "horse", "foal", "mare", "stallion",
+    "goat", "kid", "billy",
+    "camel",
+]
+
+CANONICAL_MAP = {
+    "sheep": "sheep", "lamb": "sheep", "ram": "sheep", "ewe": "sheep",
+    "cow": "cow", "cattle": "cow", "calf": "cow", "bull": "cow", "ox": "cow",
+    "horse": "horse", "foal": "horse", "mare": "horse", "stallion": "horse",
+    "goat": "goat", "kid": "goat", "billy": "goat",
+    "camel": "camel",
+}
+
+CONF = float(os.getenv("CONF", "0.20"))
+MATCH_DIST = float(os.getenv("MATCH_DIST", "0.08"))  # keep equal to VISION.FUSION_MATCH_DIST
+OCCLUSION_OVERLAP = float(os.getenv("OCCLUSION_OVERLAP", "0.15"))
+CLS_CHECK_BELOW = float(os.getenv("CLS_CHECK_BELOW", "0.45"))  # re-classify crops under this confidence
+USE_OBB = os.getenv("USE_OBB", "0") == "1"  # drone / top-down shots only
+MODEL_NAME = os.getenv("YOLO_MODEL", "yolov8m-worldv2.pt")  # Higher accuracy model
+
+# ---- models -------------------------------------------------------------------
+def load_detector():
+    try:
+        m = YOLO(MODEL_NAME)
+    except Exception:
+        print("Fallback to yolov8s-world.pt...")
+        m = YOLO("yolov8s-world.pt")
+    m.set_classes(CLASSES)
+    return m
+
+det = {"primary": load_detector()}
+seg = YOLO("yolo11n-seg.pt")
+cls = YOLO("yolo11n-cls.pt")
+obb = YOLO("yolo11n-obb.pt") if USE_OBB else None
+try:
+    from transformers import pipeline
+    depth = pipeline("depth-estimation", model="depth-anything/Depth-Anything-V2-Small-hf")
+except Exception as e:  # depth is optional; occlusion falls back to box geometry
+    print("depth disabled:", e)
+    depth = None
+
+# ImageNet labels from the classifier that map to our species
+CLS_MAP = {"ox": "cow", "water buffalo": "cow", "bison": "cow", "ram": "sheep", "bighorn": "sheep",
+           "sorrel": "horse", "ibex": "goat", "arabian camel": "camel", "llama": "camel"}
+
+calibration = None
+app = FastAPI()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def get_detector(cam: str):
+    key = "secondary" if cam == "secondary" else "primary"
+    if key not in det:
+        det[key] = load_detector()
+    return det[key]
+
+
+def load(upload: UploadFile) -> np.ndarray:
+    return cv2.cvtColor(np.array(Image.open(io.BytesIO(upload.file.read())).convert("RGB")), cv2.COLOR_RGB2BGR)
+
+
+def iou_mask(a, b):
+    inter = np.logical_and(a, b).sum()
+    return inter / max(1, a.sum())
+
+
+def analyse(cam: str, img: np.ndarray, is_photo: bool = False):
+    h, w = img.shape[:2]
+    model = get_detector(cam)
+
+    # For static photos, use high-res predict without ByteTrack persistent state
+    if is_photo:
+        r = model.predict(img, conf=CONF, imgsz=1024, verbose=False)[0]
+    else:
+        r = model.track(img, persist=True, tracker="bytetrack.yaml", conf=CONF, verbose=False)[0]
+
+    boxes = r.boxes
+    out = []
+    if boxes is None or len(boxes) == 0:
+        return out, w, h
+
+    # segmentation masks: match each tracked box to the best overlapping seg instance (optional in photo mode)
+    masks, polys = [None] * len(boxes), [None] * len(boxes)
+    if not is_photo:
+        s = seg(img, conf=CONF, verbose=False)[0]
+        if s.masks is not None:
+            sm = s.masks.data.cpu().numpy() > 0.5
+            sm = np.array([cv2.resize(m.astype(np.uint8), (w, h)) > 0 for m in sm])
+            for i, b in enumerate(boxes.xyxy.cpu().numpy().astype(int)):
+                x1, y1, x2, y2 = b
+                scores = [m[y1:y2, x1:x2].mean() if y2 > y1 and x2 > x1 else 0 for m in sm]
+                if scores and max(scores) > 0.3:
+                    j = int(np.argmax(scores))
+                    masks[i] = sm[j]
+                    polys[i] = s.masks.xy[j].tolist()
+
+    # depth: median depth inside each animal; larger value = nearer for Depth Anything
+    near = np.zeros(len(boxes))
+    if depth is not None and not is_photo:
+        d = np.array(depth(Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)))["depth"].resize((w, h)), dtype=np.float32)
+        for i, b in enumerate(boxes.xyxy.cpu().numpy().astype(int)):
+            x1, y1, x2, y2 = b
+            region = d[masks[i]] if masks[i] is not None else d[y1:y2, x1:x2].ravel()
+            near[i] = float(np.median(region)) if region.size else 0
+    else:
+        near = boxes.xyxy[:, 3].cpu().numpy()  # lower in the image = nearer
+    order = np.argsort(-near)
+    rank = np.empty(len(boxes), int); rank[order] = np.arange(len(boxes))
+
+    for i in range(len(boxes)):
+        x1, y1, x2, y2 = boxes.xyxy[i].tolist()
+        raw_label = CLASSES[int(boxes.cls[i])]
+        label = CANONICAL_MAP.get(raw_label, raw_label)
+        conf = float(boxes.conf[i])
+        if conf < CLS_CHECK_BELOW and not is_photo:  # second opinion from the classifier on the crop
+            crop = img[int(y1):int(y2), int(x1):int(x2)]
+            if crop.size:
+                c = cls(crop, verbose=False)[0]
+                name = c.names[int(c.probs.top1)].lower()
+                if name in CLS_MAP:
+                    label = CLS_MAP[name]
+        occluded = False
+        for j in range(len(boxes)):
+            if j == i or rank[j] >= rank[i]:
+                continue
+            if masks[i] is not None and masks[j] is not None:
+                occluded |= iou_mask(masks[i], cv2.dilate(masks[j].astype(np.uint8), np.ones((9, 9))) > 0) > OCCLUSION_OVERLAP
+            else:
+                bx = boxes.xyxy[j].tolist()
+                ix = max(0, min(x2, bx[2]) - max(x1, bx[0])) * max(0, min(y2, bx[3]) - max(y1, bx[1]))
+                occluded |= ix / max(1, (x2 - x1) * (y2 - y1)) > OCCLUSION_OVERLAP
+        out.append({
+            "bbox": [x1, y1, x2, y2], "class": label, "confidence": conf,
+            "track_id": int(boxes.id[i]) if (boxes.id is not None and not is_photo) else (i + 1),
+            "mask": polys[i], "depth_rank": int(rank[i]), "occluded": bool(occluded),
+        })
+    return out, w, h
+            "track_id": int(boxes.id[i]) if boxes.id is not None else None,
+            "mask": polys[i], "depth_rank": int(rank[i]), "occluded": bool(occluded),
+        })
+
+    if obb is not None:  # top-down: add rotated-box angle hints
+        o = obb(img, verbose=False)[0]
+        if o.obb is not None:
+            for d_, ang in zip(out, o.obb.xywhr[:, 4].tolist()):
+                d_["angle"] = ang
+    return out, w, h
+
+
+GROUND = np.float32([[0, 0], [1, 0], [1, 1], [0, 1]])
+
+
+class Fusion:
+    """Same algorithm as src/lib/vision/fusion.ts: foot points -> ground map -> match by species + distance."""
+    def __init__(self):
+        self.local, self.next = {}, 1
+
+    def gid(self, k):
+        if k not in self.local:
+            self.local[k] = self.next; self.next += 1
+        return self.local[k]
+
+    def fuse(self, a, wa, ha, b, wb, hb, cal):
+        Ha = cv2.getPerspectiveTransform(np.float32(cal["primary"]), GROUND)
+        Hb = cv2.getPerspectiveTransform(np.float32(cal["secondary"]), GROUND)
+        foot = lambda d, w, h: [((d["bbox"][0] + d["bbox"][2]) / 2) / w, d["bbox"][3] / h]
+        pa = cv2.perspectiveTransform(np.float32([[foot(d, wa, ha) for d in a]]), Ha)[0] if a else np.zeros((0, 2))
+        pb = cv2.perspectiveTransform(np.float32([[foot(d, wb, hb) for d in b]]), Hb)[0] if b else np.zeros((0, 2))
+        cost = np.full((len(a), len(b)), 1e6)
+        for i in range(len(a)):
+            for j in range(len(b)):
+                if a[i]["class"] == b[j]["class"]:
+                    dist = float(np.linalg.norm(pa[i] - pb[j]))
+                    if dist <= MATCH_DIST:
+                        cost[i, j] = dist
+        used_a, used_b = set(), set()
+        if cost.size:
+            for i, j in zip(*linear_sum_assignment(cost)):  # Hungarian
+                if cost[i, j] >= 1e6:
+                    continue
+                ka, kb = f"a:{a[i]['track_id']}", f"b:{b[j]['track_id']}"
+                ga, gb = self.local.get(ka), self.local.get(kb)
+                g = min(x for x in (ga, gb) if x is not None) if (ga or gb) else self.gid(ka)
+                for k, v in list(self.local.items()):
+                    if v in (ga, gb):
+                        self.local[k] = g
+                self.local[ka] = self.local[kb] = g
+                a[i]["global_id"] = b[j]["global_id"] = g
+                used_a.add(i); used_b.add(j)
+        for i, d in enumerate(a):
+            if i not in used_a and d["track_id"] is not None:
+                d["global_id"] = self.gid(f"a:{d['track_id']}")
+        for j, d in enumerate(b):
+            if j not in used_b and d["track_id"] is not None:
+                d["global_id"] = self.gid(f"b:{d['track_id']}")
+
+
+fusion = Fusion()
+
+
+@app.get("/")
+@app.get("/health")
+def health():
+    return {"ok": True, "model": MODEL_NAME, "depth": depth is not None, "obb": USE_OBB, "calibrated": calibration is not None}
+
+
+@app.post("/calibrate")
+def calibrate(calibration_json: str = Form(..., alias="calibration")):
+    global calibration
+    calibration = json.loads(calibration_json)
+    fusion.__init__()
+    return {"ok": True}
+
+
+@app.post("/detect")
+def detect(
+    image: UploadFile = File(...),
+    camera: str = Form("primary"),
+    timestamp: str = Form("0"),
+    mode: str = Form("stream"),
+):
+    t = time.time()
+    dets, w, h = analyse(camera, load(image), is_photo=(mode == "photo"))
+    return {"detections": dets, "image_width": w, "image_height": h, "latency_ms": (time.time() - t) * 1000}
+
+
+@app.post("/detect_pair")
+def detect_pair(image_a: UploadFile = File(...), image_b: UploadFile = File(...), timestamp: str = Form("0"),
+                calibration_json: str | None = Form(None, alias="calibration")):
+    t = time.time()
+    a, wa, ha = analyse("primary", load(image_a))
+    b, wb, hb = analyse("secondary", load(image_b))
+    cal = json.loads(calibration_json) if calibration_json else calibration
+    if cal:
+        fusion.fuse(a, wa, ha, b, wb, hb, cal)
+    ms = (time.time() - t) * 1000
+    return {"primary": {"detections": a, "image_width": wa, "image_height": ha, "latency_ms": ms},
+            "secondary": {"detections": b, "image_width": wb, "image_height": hb, "latency_ms": ms}}
+
+
+if __name__ == "__main__":
+    import uvicorn
+    if os.getenv("NGROK_AUTHTOKEN"):
+        from pyngrok import ngrok
+        ngrok.set_auth_token(os.environ["NGROK_AUTHTOKEN"])
+        print("PUBLIC URL (paste into the app):", ngrok.connect(8000).public_url)
+    uvicorn.run(app, host="0.0.0.0", port=8000)

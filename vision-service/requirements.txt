@@ -1,0 +1,11 @@
+ultralytics>=8.3
+fastapi
+uvicorn
+python-multipart
+pyngrok
+opencv-python-headless
+pillow
+scipy
+transformers
+torch
+lap
