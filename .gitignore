@@ -26,6 +26,10 @@ dist-ssr
 # Firebase
 .firebase/
 
+# Python
+__pycache__/
+*.pyc
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

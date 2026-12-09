@@ -45,8 +45,18 @@ CLS_CHECK_BELOW = float(os.getenv("CLS_CHECK_BELOW", "0.45"))  # re-classify cro
 USE_OBB = os.getenv("USE_OBB", "0") == "1"  # drone / top-down shots only
 MODEL_NAME = os.getenv("YOLO_MODEL", "yolov8m-worldv2.pt")
 COCO_MODEL_NAME = os.getenv("COCO_MODEL", "yolo11x.pt")
+EMBED_MODEL_NAME = os.getenv("EMBED_MODEL", "google/embeddinggemma-2")
+USE_EMBEDDINGGEMMA = os.getenv("USE_EMBEDDINGGEMMA", "1") == "1"
 COCO_LIVESTOCK = {17: "horse", 18: "sheep", 19: "cow"}
 EXTRA_CLASSES = ["goat", "kid", "billy", "camel"]
+
+SPECIES_PROMPTS = {
+    "sheep": "a photo of a woolly sheep or lamb grazing on pasture",
+    "goat": "a photo of a Mongolian cashmere goat with horns and beard",
+    "cow": "a photo of a cow, bull, calf, or yak cattle",
+    "horse": "a photo of a Mongolian horse or foal",
+    "camel": "a photo of a two-humped Bactrian camel",
+}
 
 # ---- models -------------------------------------------------------------------
 def load_detector():
@@ -66,8 +76,23 @@ def load_coco_photo_detector():
             continue
     return None
 
+def load_embedding_gemma():
+    if not USE_EMBEDDINGGEMMA:
+        return None, None, None
+    try:
+        from sentence_transformers import SentenceTransformer
+        print(f"Loading {EMBED_MODEL_NAME}...")
+        em = SentenceTransformer(EMBED_MODEL_NAME, token=os.getenv("HF_TOKEN") or None)
+        keys = list(SPECIES_PROMPTS.keys())
+        proto = em.encode(list(SPECIES_PROMPTS.values()), normalize_embeddings=True)
+        return em, keys, np.asarray(proto, dtype=np.float32)
+    except Exception as e:
+        print("EmbeddingGemma disabled (set HF_TOKEN & install sentence-transformers>=6.1.0 to enable):", e)
+        return None, None, None
+
 det = {"primary": load_detector()}
 coco_photo = load_coco_photo_detector()
+embed_model, embed_species_keys, embed_species_protos = load_embedding_gemma()
 seg = YOLO("yolo11n-seg.pt")
 cls = YOLO("yolo11n-cls.pt")
 obb = YOLO("yolo11n-obb.pt") if USE_OBB else None
@@ -143,6 +168,48 @@ def nms_merge(items, iou_thresh=0.62):
     return kept
 
 
+def embed_crops(img: np.ndarray, items: list[dict]) -> list[np.ndarray | None]:
+    """Batch-encode detected animal crops using EmbeddingGemma 2 (normalized 768-D vectors)."""
+    if embed_model is None or not items:
+        return [None] * len(items)
+    h, w = img.shape[:2]
+    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    pil_crops, valid_idx = [], []
+    for idx, d in enumerate(items):
+        x1, y1, x2, y2 = [int(round(v)) for v in d["bbox"]]
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(w, x2), min(h, y2)
+        if x2 - x1 >= 12 and y2 - y1 >= 12:
+            pil_crops.append(Image.fromarray(rgb[y1:y2, x1:x2]))
+            valid_idx.append(idx)
+    out: list[np.ndarray | None] = [None] * len(items)
+    if not pil_crops:
+        return out
+    vecs = np.asarray(embed_model.encode(pil_crops, normalize_embeddings=True), dtype=np.float32)
+    for idx, vec in zip(valid_idx, vecs):
+        out[idx] = vec
+    return out
+
+
+def refine_species_with_embedding_gemma(img: np.ndarray, items: list[dict]):
+    """Zero-shot species verification on uncertain crops (e.g. sheep vs goat, yak, camel)."""
+    if embed_model is None or embed_species_protos is None or not items:
+        return
+    uncertain = [d for d in items if d["confidence"] < CLS_CHECK_BELOW]
+    if not uncertain:
+        return
+    vecs = embed_crops(img, uncertain)
+    for d, vec in zip(uncertain, vecs):
+        if vec is None:
+            continue
+        sims = embed_species_protos @ vec
+        order = np.argsort(-sims)
+        best_i, second_i = int(order[0]), int(order[1])
+        # Only override YOLO species when EmbeddingGemma 2 has a clear semantic margin
+        if float(sims[best_i] - sims[second_i]) >= 0.04:
+            d["class"] = embed_species_keys[best_i]
+
+
 def analyse_photo(img: np.ndarray):
     """High-recall crowded-herd photo pipeline: YOLO11x full + 2x2 tiled inference + YOLO-World goat/camel."""
     h, w = img.shape[:2]
@@ -211,6 +278,7 @@ def analyse_photo(img: np.ndarray):
             candidates.append({"bbox": bbox, "class": label, "confidence": conf})
 
     merged = nms_merge(candidates, iou_thresh=0.62)
+    refine_species_with_embedding_gemma(img, merged)
     out = [
         {
             "bbox": d["bbox"],
@@ -316,7 +384,7 @@ class Fusion:
             self.local[k] = self.next; self.next += 1
         return self.local[k]
 
-    def fuse(self, a, wa, ha, b, wb, hb, cal):
+    def fuse(self, a, wa, ha, b, wb, hb, cal, emb_a=None, emb_b=None):
         Ha = cv2.getPerspectiveTransform(np.float32(cal["primary"]), GROUND)
         Hb = cv2.getPerspectiveTransform(np.float32(cal["secondary"]), GROUND)
         foot = lambda d, w, h: [((d["bbox"][0] + d["bbox"][2]) / 2) / w, d["bbox"][3] / h]
@@ -328,7 +396,11 @@ class Fusion:
                 if a[i]["class"] == b[j]["class"]:
                     dist = float(np.linalg.norm(pa[i] - pb[j]))
                     if dist <= MATCH_DIST:
-                        cost[i, j] = dist
+                        # Blend ground-plane distance with EmbeddingGemma 2 visual similarity when available
+                        vis_pen = 0.0
+                        if emb_a is not None and emb_b is not None and emb_a[i] is not None and emb_b[j] is not None:
+                            vis_pen = 0.04 * (1.0 - float(np.dot(emb_a[i], emb_b[j])))
+                        cost[i, j] = dist + vis_pen
         used_a, used_b = set(), set()
         if cost.size:
             for i, j in zip(*linear_sum_assignment(cost)):  # Hungarian
@@ -357,7 +429,15 @@ fusion = Fusion()
 @app.get("/")
 @app.get("/health")
 def health():
-    return {"ok": True, "model": MODEL_NAME, "depth": depth is not None, "obb": USE_OBB, "calibrated": calibration is not None}
+    return {
+        "ok": True,
+        "model": MODEL_NAME,
+        "coco_photo": coco_photo is not None,
+        "embeddinggemma": embed_model is not None,
+        "depth": depth is not None,
+        "obb": USE_OBB,
+        "calibrated": calibration is not None,
+    }
 
 
 @app.post("/calibrate")
@@ -384,11 +464,14 @@ def detect(
 def detect_pair(image_a: UploadFile = File(...), image_b: UploadFile = File(...), timestamp: str = Form("0"),
                 calibration_json: str | None = Form(None, alias="calibration")):
     t = time.time()
-    a, wa, ha = analyse("primary", load(image_a))
-    b, wb, hb = analyse("secondary", load(image_b))
+    img_a, img_b = load(image_a), load(image_b)
+    a, wa, ha = analyse("primary", img_a)
+    b, wb, hb = analyse("secondary", img_b)
     cal = json.loads(calibration_json) if calibration_json else calibration
     if cal:
-        fusion.fuse(a, wa, ha, b, wb, hb, cal)
+        emb_a = embed_crops(img_a, a) if embed_model is not None else None
+        emb_b = embed_crops(img_b, b) if embed_model is not None else None
+        fusion.fuse(a, wa, ha, b, wb, hb, cal, emb_a=emb_a, emb_b=emb_b)
     ms = (time.time() - t) * 1000
     return {"primary": {"detections": a, "image_width": wa, "image_height": ha, "latency_ms": ms},
             "secondary": {"detections": b, "image_width": wb, "image_height": hb, "latency_ms": ms}}
