@@ -31,7 +31,15 @@ CLASSES = [
     "horse", "foal", "mare", "stallion",
     "goat", "kid", "billy",
     "camel",
+    # Non-livestock "decoy" classes: give YOLO-World a better answer than "cow" for the herding
+    # dog / herder, then drop them. Without these, open-vocab detection maps a dog to the closest
+    # livestock word.
+    "dog", "puppy", "person", "wolf",
 ]
+
+NON_LIVESTOCK = {"dog", "puppy", "person", "wolf"}
+# COCO ids used purely as vetoes: person, cat, dog, bear
+COCO_VETO = {0: "person", 15: "cat", 16: "dog", 21: "bear"}
 
 CANONICAL_MAP = {
     "sheep": "sheep", "lamb": "sheep", "ram": "sheep", "ewe": "sheep",
@@ -67,6 +75,12 @@ BACKGROUND_PROMPTS = [
     "empty grass, pasture ground, dirt, rocks, wood, fence, or sky without livestock",
 ]
 
+# Things that are clearly *not* livestock even at high detector confidence
+NEGATIVE_PROMPTS = [
+    "a photo of a dog, a Mongolian bankhar herding dog, or a puppy",
+    "a photo of a person, herder, or rider",
+]
+
 # ---- models -------------------------------------------------------------------
 def load_detector():
     try:
@@ -87,7 +101,7 @@ def load_coco_photo_detector():
 
 def load_embedding_gemma():
     if not USE_EMBEDDINGGEMMA:
-        return None, None, None, None
+        return None, None, None, None, None
     try:
         from sentence_transformers import SentenceTransformer
         print(f"Loading {EMBED_MODEL_NAME}...")
@@ -95,14 +109,15 @@ def load_embedding_gemma():
         keys = list(SPECIES_PROMPTS.keys())
         proto = np.asarray(em.encode(list(SPECIES_PROMPTS.values()), normalize_embeddings=True), dtype=np.float32)
         bg = np.asarray(em.encode(BACKGROUND_PROMPTS, normalize_embeddings=True), dtype=np.float32)
-        return em, keys, proto, bg
+        neg = np.asarray(em.encode(NEGATIVE_PROMPTS, normalize_embeddings=True), dtype=np.float32)
+        return em, keys, proto, bg, neg
     except Exception as e:
         print("EmbeddingGemma disabled (set HF_TOKEN & install sentence-transformers>=6.1.0 to enable):", e)
-        return None, None, None, None
+        return None, None, None, None, None
 
 det = {"primary": load_detector()}
 coco_photo = load_coco_photo_detector()
-embed_model, embed_species_keys, embed_species_protos, embed_bg_protos = load_embedding_gemma()
+embed_model, embed_species_keys, embed_species_protos, embed_bg_protos, embed_neg_protos = load_embedding_gemma()
 seg = YOLO("yolo11n-seg.pt")
 cls = YOLO("yolo11n-cls.pt")
 obb = YOLO("yolo11n-obb.pt") if USE_OBB else None
@@ -175,6 +190,20 @@ def same_herd_group(a_cls: str, b_cls: str) -> bool:
     return a_cls in ("sheep", "goat") and b_cls in ("sheep", "goat")
 
 
+def vetoed(cand: dict, vetoes: list[dict]) -> bool:
+    """True if a livestock box is really the herding dog / a person (same object, veto is as confident).
+
+    A rider on a horse is NOT vetoed: the person box only covers the top of the horse box, so IoU stays low.
+    """
+    cb = cand["bbox"]
+    for v in vetoes:
+        vb = v["bbox"]
+        same_object = box_iou(cb, vb) >= 0.50 or (box_ioa(cb, vb) >= 0.80 and box_ioa(vb, cb) >= 0.60)
+        if same_object and v["confidence"] >= cand["confidence"] - 0.10:
+            return True
+    return False
+
+
 def nms_merge(items, iou_thresh=0.58):
     items = sorted(items, key=lambda d: d["confidence"], reverse=True)
     kept = []
@@ -237,11 +266,15 @@ def refine_species_with_embedding_gemma(img: np.ndarray, items: list[dict]) -> l
     """Zero-shot false-positive rejection (trees/grass) + species verification via EmbeddingGemma 2."""
     if embed_model is None or embed_species_protos is None or not items:
         return items
-    # Sort lowest-confidence first and cap at 36 crops so dense 150+ herds stay fast & VRAM-safe
+    # Check low-confidence crops plus cow/horse labels: COCO has no goat class, so distant horned
+    # goats often come back as "cow"/"horse". Cap at 48 crops so dense herds stay fast & VRAM-safe.
     uncertain_idx = sorted(
-        [i for i, d in enumerate(items) if d["confidence"] < CLS_CHECK_BELOW],
+        [
+            i for i, d in enumerate(items)
+            if d["confidence"] < CLS_CHECK_BELOW or (d["class"] in ("cow", "horse") and d["confidence"] < 0.80)
+        ],
         key=lambda i: items[i]["confidence"],
-    )[:36]
+    )[:48]
     if not uncertain_idx:
         return items
     try:
@@ -253,6 +286,11 @@ def refine_species_with_embedding_gemma(img: np.ndarray, items: list[dict]) -> l
                 continue
             sims = embed_species_protos @ vec
             best_animal_sim = float(np.max(sims))
+            # Reject dogs / people that slipped through as livestock
+            if embed_neg_protos is not None:
+                if float(np.max(embed_neg_protos @ vec)) >= best_animal_sim + 0.03:
+                    drop_ids.add(idx)
+                    continue
             # Reject low-confidence hallucinations (tree branches, bushes, rocks, empty grass)
             if embed_bg_protos is not None and d["confidence"] < 0.42:
                 best_bg_sim = float(np.max(embed_bg_protos @ vec))
@@ -274,18 +312,25 @@ def analyse_photo(img: np.ndarray):
     """High-recall crowded-herd photo pipeline: YOLO11x full + 2x2 tiled inference + YOLO-World goat/camel."""
     h, w = img.shape[:2]
     candidates = []
+    vetoes = []  # dog / person / cat / bear boxes - never counted, used to suppress look-alike livestock boxes
 
     if coco_photo is not None:
         # 1. Full-frame high-res pass (strong on foreground/midground sheep, cows, horses)
         r_full = coco_photo.predict(
-            img, classes=list(COCO_LIVESTOCK.keys()), conf=CONF, iou=PHOTO_IOU, imgsz=1280, max_det=300, verbose=False
+            img, classes=list(COCO_LIVESTOCK.keys()) + list(COCO_VETO.keys()),
+            conf=CONF, iou=PHOTO_IOU, imgsz=1280, max_det=300, verbose=False
         )[0]
         full_boxes = []
         if r_full.boxes is not None:
             for i in range(len(r_full.boxes)):
                 bbox = r_full.boxes.xyxy[i].tolist()
-                label = COCO_LIVESTOCK[int(r_full.boxes.cls[i])]
+                cls_id = int(r_full.boxes.cls[i])
                 conf = float(r_full.boxes.conf[i])
+                if cls_id in COCO_VETO:
+                    if conf >= 0.35:
+                        vetoes.append({"bbox": bbox, "class": COCO_VETO[cls_id], "confidence": conf})
+                    continue
+                label = COCO_LIVESTOCK[cls_id]
                 full_boxes.append(bbox)
                 candidates.append({"bbox": bbox, "class": label, "confidence": conf})
 
@@ -371,17 +416,24 @@ def analyse_photo(img: np.ndarray):
             raw = CLASSES[int(r_w.boxes.cls[i])]
             label = CANONICAL_MAP.get(raw, raw)
             conf = float(r_w.boxes.conf[i])
+            if label in NON_LIVESTOCK:
+                if conf >= 0.30:
+                    vetoes.append({"bbox": bbox, "class": label, "confidence": conf})
+                continue
             if coco_photo is not None and label in ("sheep", "cow", "horse"):
                 # Keep YOLO-World detection only if COCO missed this region completely
                 if any(box_iou(bbox, c["bbox"]) > 0.25 or box_ioa(bbox, c["bbox"]) > 0.65 for c in candidates):
                     continue
             elif coco_photo is not None and label == "goat":
-                # COCO lacks a "goat" class and labels goats as "sheep": relabel matching sheep box if confident
+                # COCO lacks a "goat" class: it calls goats "sheep" up close and "cow"/"horse" at a
+                # distance (horns + brown coats). Relabel the matching COCO box when World is confident.
                 matched = False
                 for c in candidates:
                     if box_iou(bbox, c["bbox"]) > 0.45:
                         matched = True
                         if c["class"] == "sheep" and conf >= 0.38:
+                            c["class"] = "goat"
+                        elif c["class"] in ("cow", "horse") and conf >= 0.35 and c["confidence"] < 0.80:
                             c["class"] = "goat"
                         break
                 if matched or any(box_ioa(bbox, c["bbox"]) > 0.70 for c in candidates):
@@ -391,6 +443,7 @@ def analyse_photo(img: np.ndarray):
                     continue
             candidates.append({"bbox": bbox, "class": label, "confidence": conf})
 
+    candidates = [c for c in candidates if not vetoed(c, vetoes)]
     merged = nms_merge(candidates, iou_thresh=0.55)
     merged = refine_species_with_embedding_gemma(img, merged)
     out = [
@@ -453,6 +506,8 @@ def analyse(cam: str, img: np.ndarray, is_photo: bool = False):
         x1, y1, x2, y2 = boxes.xyxy[i].tolist()
         raw_label = CLASSES[int(boxes.cls[i])]
         label = CANONICAL_MAP.get(raw_label, raw_label)
+        if label in NON_LIVESTOCK:  # herding dog / herder: never counted
+            continue
         conf = float(boxes.conf[i])
         if conf < CLS_CHECK_BELOW and not is_photo:  # second opinion from the classifier on the crop
             crop = img[int(y1):int(y2), int(x1):int(x2)]
