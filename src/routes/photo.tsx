@@ -154,6 +154,15 @@ function PhotoCounting() {
   }
 
   function syncEntriesFromDetections(active: Detection[], updateNote = false, mergeBog = mergeBogMal) {
+    // Keep the auto-generated note in sync with the live count (slider, pins, removals),
+    // but never overwrite a note the herder typed by hand.
+    const autoNote = `Автоматаар ${active.length} мал илрүүлж тоолов.`;
+    if (updateNote) {
+      setNotes(autoNote);
+    } else {
+      setNotes((prev) => (/^Автоматаар \d+ мал илрүүлж тоолов\.$/.test(prev.trim()) ? autoNote : prev));
+    }
+
     if (active.length === 0) {
       setEntries([]);
       return;
@@ -174,9 +183,6 @@ function PhotoCounting() {
     });
 
     setEntries(newEntries);
-    if (updateNote) {
-      setNotes(`Автоматаар ${active.length} мал илрүүлж тоолов.`);
-    }
   }
 
   function toggleMergeBogMal() {
