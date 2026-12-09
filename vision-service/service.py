@@ -37,7 +37,7 @@ CANONICAL_MAP = {
     "camel": "camel",
 }
 
-CONF = float(os.getenv("CONF", "0.15"))
+CONF = float(os.getenv("CONF", "0.25"))
 PHOTO_IOU = float(os.getenv("PHOTO_IOU", "0.65"))
 MATCH_DIST = float(os.getenv("MATCH_DIST", "0.08"))  # keep equal to VISION.FUSION_MATCH_DIST
 OCCLUSION_OVERLAP = float(os.getenv("OCCLUSION_OVERLAP", "0.15"))
@@ -221,9 +221,9 @@ def refine_species_with_embedding_gemma(img: np.ndarray, items: list[dict]) -> l
         sims = embed_species_protos @ vec
         best_animal_sim = float(np.max(sims))
         # Reject low-confidence hallucinations (tree branches, bushes, rocks, empty grass)
-        if embed_bg_protos is not None and d["confidence"] < 0.36:
+        if embed_bg_protos is not None and d["confidence"] < 0.42:
             best_bg_sim = float(np.max(embed_bg_protos @ vec))
-            if best_bg_sim >= best_animal_sim:
+            if best_bg_sim >= best_animal_sim - 0.02:
                 drop_ids.add(idx)
                 continue
         order = np.argsort(-sims)
@@ -299,7 +299,7 @@ def analyse_photo(img: np.ndarray):
         ov = 0.25
         xs = [(0, int(w * (0.5 + ov / 2))), (int(w * (0.5 - ov / 2)), w)]
         ys = [(0, int(h * (0.5 + ov / 2))), (int(h * (0.5 - ov / 2)), h)]
-        run_tiles([(x0, y0, x1, y1) for x0, x1 in xs for y0, y1 in ys], max(CONF, 0.24))
+        run_tiles([(x0, y0, x1, y1) for x0, x1 in xs for y0, y1 in ys], max(CONF, 0.32))
 
         # Horizon 3x zoom strip (y = 0%..55%) for dense herds with tiny distant animals
         if len(candidates) >= 5:
@@ -309,11 +309,11 @@ def analyse_photo(img: np.ndarray):
                 (int(w * 0.29), 0, int(w * 0.71), hy1),
                 (int(w * 0.58), 0, w, hy1),
             ]
-            run_tiles(horizon_rects, max(CONF, 0.28), max_rel_area=0.05, drop_bottom_seam=True)
+            run_tiles(horizon_rects, max(CONF, 0.35), max_rel_area=0.05, drop_bottom_seam=True)
 
     # 3. YOLO-World pass for non-COCO species (goat, camel) + fallback if coco_photo unavailable
     world = get_detector("primary")
-    r_w = world.predict(img, conf=max(CONF, 0.28), iou=0.55, imgsz=1024, agnostic_nms=True, max_det=300, verbose=False)[0]
+    r_w = world.predict(img, conf=max(CONF, 0.32), iou=0.55, imgsz=1024, agnostic_nms=True, max_det=300, verbose=False)[0]
     if r_w.boxes is not None:
         for i in range(len(r_w.boxes)):
             bbox = r_w.boxes.xyxy[i].tolist()

@@ -76,7 +76,7 @@ function PhotoCounting() {
   const [preview, setPreview] = useState("");
   const [entries, setEntries] = useState<SpeciesCount[]>([]);
   const [detections, setDetections] = useState<Detection[]>([]);
-  const [minConf, setMinConf] = useState(0.20);
+  const [minConf, setMinConf] = useState(0.35);
   const [boxMode, setBoxMode] = useState<BoxMode>("compact");
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [zoomed, setZoomed] = useState(false);
@@ -150,7 +150,7 @@ function PhotoCounting() {
 
     setEntries(newEntries);
     if (updateNote) {
-      setNotes((prev) => (prev ? prev : `Автоматаар ${active.length} мал илрүүлж тоолов.`));
+      setNotes(`Автоматаар ${active.length} мал илрүүлж тоолов.`);
     }
   }
 
