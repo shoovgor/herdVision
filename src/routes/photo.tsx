@@ -276,13 +276,13 @@ function PhotoCounting() {
     const cx = (e.clientX - rect.left) / rect.width;
     const cy = (e.clientY - rect.top) / rect.height;
     const halfW = 0.045;
-    const halfH = 0.065;
+    const h = 0.13;
     const next: Detection = {
       bbox: [
         Math.max(0, cx - halfW),
-        Math.max(0, cy - halfH),
+        Math.max(0, cy - h * 0.35),
         Math.min(1, cx + halfW),
-        Math.min(1, cy + halfH),
+        Math.min(1, cy + h * 0.65),
       ],
       species: pinSpecies,
       confidence: 1,
@@ -460,7 +460,7 @@ function PhotoCounting() {
                               <div
                                 onMouseEnter={() => setHoveredIdx(i)}
                                 onMouseLeave={() => setHoveredIdx(null)}
-                                className={`pointer-events-auto absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center justify-center shadow-md transition-transform ${
+                                className={`pointer-events-auto absolute left-1/2 top-[35%] -translate-x-1/2 -translate-y-1/2 flex items-center justify-center shadow-md transition-transform ${
                                   isHovered
                                     ? `gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold text-white ${style.badge} ring-2 ring-white scale-110`
                                     : `h-5 min-w-5 rounded-full px-1 text-[9px] font-bold text-white ${style.badge} ${
