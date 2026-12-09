@@ -34,7 +34,11 @@ export function dedupDetections(dets: Detection[], iouThresh = 0.58): Detection[
       if (iou > iouThresh) return true;
 
       // Drop inner body-part sub-boxes, but keep animals whose head peeks above the front animal
-      if (cand.species === k.species) {
+      const sameGroup =
+        cand.species === k.species ||
+        ((cand.species === "sheep" || cand.species === "goat") &&
+          (k.species === "sheep" || k.species === "goat"));
+      if (sameGroup) {
         const candH = Math.max(1e-6, cand.bbox[3] - cand.bbox[1]);
         const peeksAbove = cand.bbox[1] < k.bbox[1] - 0.06 * candH;
         const ix = Math.max(0, Math.min(cand.bbox[2], k.bbox[2]) - Math.max(cand.bbox[0], k.bbox[0]));

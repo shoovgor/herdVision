@@ -169,6 +169,12 @@ def box_ioa(inner, outer):
     return (ix * iy) / area_in
 
 
+def same_herd_group(a_cls: str, b_cls: str) -> bool:
+    if a_cls == b_cls:
+        return True
+    return a_cls in ("sheep", "goat") and b_cls in ("sheep", "goat")
+
+
 def nms_merge(items, iou_thresh=0.58):
     items = sorted(items, key=lambda d: d["confidence"], reverse=True)
     kept = []
@@ -181,7 +187,7 @@ def nms_merge(items, iou_thresh=0.58):
             if box_iou(cb, kb) > iou_thresh:
                 dup = True
                 break
-            if cand["class"] == k["class"]:
+            if same_herd_group(cand["class"], k["class"]):
                 # Drop inner body-part sub-boxes, but keep animals whose head peeks above the front animal
                 peeks_above = cb[1] < kb[1] - 0.06 * ch
                 if not peeks_above and box_ioa(cb, kb) > 0.88:
@@ -331,8 +337,23 @@ def analyse_photo(img: np.ndarray):
         ys = [(0, int(h * (0.5 + ov / 2))), (int(h * (0.5 - ov / 2)), h)]
         run_tiles([(x0, y0, x1, y1) for x0, x1 in xs for y0, y1 in ys], max(CONF, 0.32))
 
-        # Horizon 3x zoom strip (y = 0%..55%) for dense herds with tiny distant animals
-        if len(candidates) >= 5:
+        # Mega-flock (35+ animals): run 4x3 deep overlapping grid to zoom both top ridge & dense foreground clusters
+        if len(candidates) >= 35:
+            cols = [
+                (0, int(w * 0.32)),
+                (int(w * 0.22), int(w * 0.55)),
+                (int(w * 0.45), int(w * 0.78)),
+                (int(w * 0.68), w),
+            ]
+            rows = [
+                (0, int(h * 0.42)),
+                (int(h * 0.29), int(h * 0.71)),
+                (int(h * 0.58), h),
+            ]
+            deep_rects = [(x0, y0, x1, y1) for x0, x1 in cols for y0, y1 in rows]
+            run_tiles(deep_rects, 0.24, max_rel_area=0.035)
+        elif len(candidates) >= 5:
+            # Medium herd: Horizon 3x zoom strip (y = 0%..55%)
             hy1 = int(h * 0.55)
             horizon_rects = [
                 (0, 0, int(w * 0.42), hy1),
@@ -343,7 +364,7 @@ def analyse_photo(img: np.ndarray):
 
     # 3. YOLO-World pass for non-COCO species (goat, camel) + fallback if coco_photo unavailable
     world = get_detector("primary")
-    r_w = world.predict(img, conf=max(CONF, 0.32), iou=0.55, imgsz=1024, agnostic_nms=True, max_det=300, verbose=False)[0]
+    r_w = world.predict(img, conf=max(CONF, 0.28), iou=0.55, imgsz=1024, agnostic_nms=True, max_det=300, verbose=False)[0]
     if r_w.boxes is not None:
         for i in range(len(r_w.boxes)):
             bbox = r_w.boxes.xyxy[i].tolist()
@@ -354,8 +375,18 @@ def analyse_photo(img: np.ndarray):
                 # Keep YOLO-World detection only if COCO missed this region completely
                 if any(box_iou(bbox, c["bbox"]) > 0.25 or box_ioa(bbox, c["bbox"]) > 0.65 for c in candidates):
                     continue
-            elif coco_photo is not None and label in ("goat", "camel"):
-                # Do not override a high-confidence COCO sheep/cow/horse box with a low-confidence goat guess
+            elif coco_photo is not None and label == "goat":
+                # COCO lacks a "goat" class and labels goats as "sheep": relabel matching sheep box if confident
+                matched = False
+                for c in candidates:
+                    if box_iou(bbox, c["bbox"]) > 0.45:
+                        matched = True
+                        if c["class"] == "sheep" and conf >= 0.38:
+                            c["class"] = "goat"
+                        break
+                if matched or any(box_ioa(bbox, c["bbox"]) > 0.70 for c in candidates):
+                    continue
+            elif coco_photo is not None and label == "camel":
                 if any((box_iou(bbox, c["bbox"]) > 0.40 or box_ioa(bbox, c["bbox"]) > 0.70) and c["confidence"] >= conf for c in candidates):
                     continue
             candidates.append({"bbox": bbox, "class": label, "confidence": conf})

@@ -5,10 +5,12 @@ import {
   Check,
   CheckCircle2,
   CircleDot,
+  Download,
   Eye,
   EyeOff,
   Home,
   ImagePlus,
+  Layers,
   LoaderCircle,
   LogIn,
   Minus,
@@ -36,17 +38,39 @@ import { dedupDetections } from "@/lib/vision/postprocess";
 import { SPECIES_LABEL, SPECIES_LIST, STORAGE_KEYS, VISION } from "@/lib/vision/constants";
 import type { Detection, Species } from "@/lib/vision/types";
 
-const SPECIES_STYLE: Record<Species, { border: string; hoverBg: string; badge: string }> = {
-  sheep: { border: "border-emerald-400", hoverBg: "hover:bg-emerald-400/15", badge: "bg-emerald-600/90" },
-  horse: { border: "border-amber-400", hoverBg: "hover:bg-amber-400/15", badge: "bg-amber-600/90" },
-  cattle: { border: "border-sky-400", hoverBg: "hover:bg-sky-400/15", badge: "bg-sky-600/90" },
-  goat: { border: "border-violet-400", hoverBg: "hover:bg-violet-400/15", badge: "bg-violet-600/90" },
-  camel: { border: "border-orange-400", hoverBg: "hover:bg-orange-400/15", badge: "bg-orange-600/90" },
+const SPECIES_STYLE: Record<Species, { border: string; hoverBg: string; badge: string; hex: string }> = {
+  sheep: { border: "border-emerald-400", hoverBg: "hover:bg-emerald-400/15", badge: "bg-emerald-600/90", hex: "#10b981" },
+  horse: { border: "border-amber-400", hoverBg: "hover:bg-amber-400/15", badge: "bg-amber-600/90", hex: "#f59e0b" },
+  cattle: { border: "border-sky-400", hoverBg: "hover:bg-sky-400/15", badge: "bg-sky-600/90", hex: "#0ea5e9" },
+  goat: { border: "border-violet-400", hoverBg: "hover:bg-violet-400/15", badge: "bg-violet-600/90", hex: "#8b5cf6" },
+  camel: { border: "border-orange-400", hoverBg: "hover:bg-orange-400/15", badge: "bg-orange-600/90", hex: "#f97316" },
 };
+
+const BOG_MAL_LABEL = "Бог мал (Хонь, ямаа)";
+const BOG_SPECIES_NAMES = new Set([BOG_MAL_LABEL, "Хонь", "Ямаа"]);
+const BOD_SPECIES_NAMES = new Set(["Адуу", "Үхэр", "Тэмээ"]);
+
+function displaySpeciesLabel(sp: Species, mergeBog: boolean): string {
+  if (mergeBog && (sp === "sheep" || sp === "goat")) return BOG_MAL_LABEL;
+  return SPECIES_LABEL[sp] || sp;
+}
+
+function displaySpeciesStyle(sp: Species, mergeBog: boolean) {
+  if (mergeBog && (sp === "sheep" || sp === "goat")) return SPECIES_STYLE.sheep;
+  return SPECIES_STYLE[sp] ?? SPECIES_STYLE.sheep;
+}
 
 type BoxMode = "dots" | "compact" | "labels" | "hidden";
 
-const SPECIES_OPTIONS = [
+const SPECIES_OPTIONS_MERGED = [
+  { key: BOG_MAL_LABEL, label: "Бог мал (Хонь, ямаа)" },
+  { key: "Адуу", label: "Адуу (Horse)" },
+  { key: "Үхэр", label: "Үхэр (Cattle)" },
+  { key: "Тэмээ", label: "Тэмээ (Camel)" },
+  { key: "Тодорхойгүй мал", label: "Тодорхойгүй мал" },
+] as const;
+
+const SPECIES_OPTIONS_SPLIT = [
   { key: "Адуу", label: "Адуу (Horse)" },
   { key: "Үхэр", label: "Үхэр (Cattle)" },
   { key: "Хонь", label: "Хонь (Sheep)" },
@@ -78,6 +102,7 @@ function PhotoCounting() {
   const [detections, setDetections] = useState<Detection[]>([]);
   const [minConf, setMinConf] = useState(0.35);
   const [boxMode, setBoxMode] = useState<BoxMode>("compact");
+  const [mergeBogMal, setMergeBogMal] = useState(true);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [zoomed, setZoomed] = useState(false);
   const [addPinMode, setAddPinMode] = useState(false);
@@ -128,7 +153,7 @@ function PhotoCounting() {
     }
   }
 
-  function syncEntriesFromDetections(active: Detection[], updateNote = false) {
+  function syncEntriesFromDetections(active: Detection[], updateNote = false, mergeBog = mergeBogMal) {
     if (active.length === 0) {
       setEntries([]);
       return;
@@ -136,7 +161,7 @@ function PhotoCounting() {
 
     const grouped: Record<string, { count: number; confs: number[] }> = {};
     for (const d of active) {
-      const name = SPECIES_LABEL[d.species] || "Тодорхойгүй мал";
+      const name = displaySpeciesLabel(d.species, mergeBog);
       if (!grouped[name]) grouped[name] = { count: 0, confs: [] };
       grouped[name].count += 1;
       grouped[name].confs.push(d.confidence);
@@ -154,7 +179,15 @@ function PhotoCounting() {
     }
   }
 
-  function applyDetections(dets: Detection[], threshold = minConf) {
+  function toggleMergeBogMal() {
+    const next = !mergeBogMal;
+    setMergeBogMal(next);
+    if (detections.length > 0) {
+      syncEntriesFromDetections(detections.filter((d) => d.confidence >= minConf), false, next);
+    }
+  }
+
+  function applyDetections(dets: Detection[]) {
     const cleaned = dedupDetections(dets);
     setDetections(cleaned);
     setHoveredIdx(null);
@@ -164,8 +197,12 @@ function PhotoCounting() {
       return;
     }
 
-    const active = cleaned.filter((d) => d.confidence >= threshold);
-    // Auto-select clean dot view on dense herds (18+ animals) so boxes don't crowd distant heads
+    // Mega-flocks (50+ animals) have tiny distant ridge animals scoring 25-34%; close-up herds stay crisp at 35%
+    const isLargeFlock = cleaned.filter((d) => d.confidence >= 0.25).length >= 50;
+    const autoThreshold = isLargeFlock ? 0.25 : 0.35;
+    setMinConf(autoThreshold);
+
+    const active = cleaned.filter((d) => d.confidence >= autoThreshold);
     if (active.length >= 18) {
       setBoxMode("dots");
     } else if (boxMode === "hidden") {
@@ -393,10 +430,102 @@ function PhotoCounting() {
     }
   }
 
+  async function downloadAnnotatedPhoto() {
+    if (!preview || visibleDetections.length === 0) return;
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error("load-failed"));
+      img.src = preview;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    const barH = Math.max(44, Math.round(h * 0.06));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h + barH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.drawImage(img, 0, 0, w, h);
+    const useDots = boxMode === "dots";
+    const dense = visibleDetections.length >= 50;
+    const scale = Math.max(1, w / 1200);
+
+    visibleDetections.forEach((d, idx) => {
+      const [bx1, by1, bx2, by2] = d.bbox;
+      const x = Math.min(bx1, bx2) * w;
+      const y = Math.min(by1, by2) * h;
+      const bw = Math.abs(bx2 - bx1) * w;
+      const bh = Math.abs(by2 - by1) * h;
+      const color = displaySpeciesStyle(d.species, mergeBogMal).hex;
+
+      if (useDots) {
+        const cx = x + bw * 0.5;
+        const cy = y + bh * 0.35;
+        const r = (dense ? 8 : 11) * scale;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.lineWidth = 1.6 * scale;
+        ctx.strokeStyle = "#ffffff";
+        ctx.stroke();
+
+        ctx.fillStyle = "#ffffff";
+        ctx.font = `bold ${Math.round((dense ? 9 : 11) * scale)}px sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(idx + 1), cx, cy + 0.5 * scale);
+      } else {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2 * scale;
+        ctx.strokeRect(x, y, bw, bh);
+
+        const txt =
+          boxMode === "labels"
+            ? `#${idx + 1} ${displaySpeciesLabel(d.species, mergeBogMal)} ${Math.round(d.confidence * 100)}%`
+            : `#${idx + 1}`;
+        ctx.font = `bold ${Math.round(11 * scale)}px sans-serif`;
+        const pad = 4 * scale;
+        const tw = ctx.measureText(txt).width + pad * 2;
+        const th = 16 * scale;
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, tw, th);
+        ctx.fillStyle = "#ffffff";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(txt, x + pad, y + th * 0.5);
+      }
+    });
+
+    // Draw summary footer strip
+    ctx.fillStyle = "#111827";
+    ctx.fillRect(0, h, w, barH);
+    const summaryParts = entries.filter((e) => e.count > 0).map((e) => `${e.species}: ${e.count}`);
+    const footerText = `HerdVision · Нийт: ${total}${summaryParts.length ? "  |  " + summaryParts.join(" · ") : ""}`;
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `600 ${Math.round(Math.max(14, barH * 0.38))}px sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(footerText, Math.round(18 * scale), h + barH * 0.5);
+
+    const a = document.createElement("a");
+    a.href = canvas.toDataURL("image/png");
+    const baseName = (file?.name ?? "pasture").replace(/\.[^.]+$/, "");
+    a.download = `${baseName}-counted-${total}.png`;
+    a.click();
+  }
+
   const visibleDetections = detections.filter((d) => d.confidence >= minConf);
+  const isMegaFlock = visibleDetections.length >= 50;
   const result = buildResult();
   const total = result?.animals.reduce((n, a) => n + a.count, 0) ?? 0;
-  const availableSpecies = SPECIES_OPTIONS.filter((s) => !entries.some((e) => e.species === s.key));
+  const bogTotal = entries.filter((e) => BOG_SPECIES_NAMES.has(e.species)).reduce((n, e) => n + e.count, 0);
+  const bodTotal = entries.filter((e) => BOD_SPECIES_NAMES.has(e.species)).reduce((n, e) => n + e.count, 0);
+  const activeSpeciesOptions = mergeBogMal ? SPECIES_OPTIONS_MERGED : SPECIES_OPTIONS_SPLIT;
+  const availableSpecies = activeSpeciesOptions.filter((s) => !entries.some((e) => e.species === s.key));
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-6 md:px-8 md:py-10">
@@ -483,8 +612,8 @@ function PhotoCounting() {
                         const top = `${Math.min(y1, y2) * 100}%`;
                         const width = `${Math.abs(x2 - x1) * 100}%`;
                         const height = `${Math.abs(y2 - y1) * 100}%`;
-                        const label = SPECIES_LABEL[d.species] || d.species;
-                        const style = SPECIES_STYLE[d.species] ?? SPECIES_STYLE.sheep;
+                        const label = displaySpeciesLabel(d.species, mergeBogMal);
+                        const style = displaySpeciesStyle(d.species, mergeBogMal);
                         const isLowConf = d.confidence < 0.4;
                         const isHovered = hoveredIdx === i;
                         const dimmed = hoveredIdx !== null && !isHovered;
@@ -506,7 +635,11 @@ function PhotoCounting() {
                                 className={`pointer-events-auto absolute left-1/2 top-[35%] -translate-x-1/2 -translate-y-1/2 flex items-center justify-center shadow-md transition-transform ${
                                   isHovered
                                     ? `gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold text-white ${style.badge} ring-2 ring-white scale-110`
-                                    : `h-5 min-w-5 rounded-full px-1 text-[9px] font-bold text-white ${style.badge} ${
+                                    : `${
+                                        isMegaFlock
+                                          ? "h-3.5 min-w-3.5 rounded-full px-0.5 text-[7.5px]"
+                                          : "h-5 min-w-5 rounded-full px-1 text-[9px]"
+                                      } font-bold text-white ${style.badge} ${
                                         isLowConf ? "ring-1 ring-dashed ring-white/75 opacity-85" : "ring-1 ring-white/90"
                                       }`
                                 }`}
@@ -646,6 +779,18 @@ function PhotoCounting() {
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
+                    onClick={toggleMergeBogMal}
+                    className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                      mergeBogMal
+                        ? "bg-emerald-600/15 text-emerald-700 ring-1 ring-emerald-600/30 dark:text-emerald-300"
+                        : "border text-muted-foreground hover:bg-secondary"
+                    }`}
+                    title="Хонь, ямааг «Бог мал» болгон нэгтгэх эсвэл тусад нь ялгах"
+                  >
+                    <Layers className="h-3 w-3" /> {mergeBogMal ? "Бог мал: Нэгтгэсэн" : "Хонь / Ямаа тусдаа"}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       if (!addPinMode && detections[0]) {
                         setPinSpecies(detections[0].species);
@@ -660,6 +805,14 @@ function PhotoCounting() {
                     title="Дутуу танигдсан мал дээр зураг дээр дарж нэмэх"
                   >
                     <Plus className="h-3 w-3" /> {addPinMode ? "Дуусгах" : "Мал нэмэх"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void downloadAnnotatedPhoto()}
+                    className="flex items-center gap-1 rounded-md border px-2 py-1 font-medium text-foreground transition-colors hover:bg-secondary"
+                    title="Тоолсон тэмдэглэгээтэй зургийг PNG файлаар татах"
+                  >
+                    <Download className="h-3 w-3" /> Зураг татах
                   </button>
                   <button
                     type="button"
@@ -999,7 +1152,21 @@ function PhotoCounting() {
               {entries.length > 0 && (
                 <>
                   <p className="text-sm text-muted-foreground">Нийт тоологдсон мал</p>
-                  <p className="my-3 font-display text-6xl font-semibold tabular-nums">{total}</p>
+                  <p className="my-2 font-display text-6xl font-semibold tabular-nums">{total}</p>
+                  {(bogTotal > 0 || bodTotal > 0) && (
+                    <div className="mb-3 flex flex-wrap gap-2 text-xs font-medium">
+                      {bogTotal > 0 && (
+                        <span className="rounded-full bg-emerald-500/15 px-2.5 py-1 text-emerald-700 dark:text-emerald-300">
+                          Бог мал: {bogTotal}
+                        </span>
+                      )}
+                      {bodTotal > 0 && (
+                        <span className="rounded-full bg-amber-500/15 px-2.5 py-1 text-amber-800 dark:text-amber-300">
+                          Бод мал: {bodTotal}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <p className="mb-6 text-sm font-medium text-accent-foreground">
                     {detections.length > 0 ? "Автомат + Баталгаажуулсан бүртгэл" : "Гарын бүртгэл"}
                   </p>
