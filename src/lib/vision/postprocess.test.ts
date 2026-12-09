@@ -22,4 +22,14 @@ describe("dedupDetections", () => {
     expect(res).toHaveLength(2);
     expect(boxIoU(dets[0].bbox, dets[1].bbox)).toBe(0);
   });
+
+  it("drops sliced tile fragments wholly contained inside a full-animal box", () => {
+    const dets: Detection[] = [
+      { bbox: [0.36, 0.32, 0.50, 0.84], species: "sheep", confidence: 0.91, trackId: 1 },
+      { bbox: [0.36, 0.56, 0.41, 0.78], species: "sheep", confidence: 0.42, trackId: 2 },
+    ];
+    const res = dedupDetections(dets);
+    expect(res).toHaveLength(1);
+    expect(res[0].confidence).toBe(0.91);
+  });
 });

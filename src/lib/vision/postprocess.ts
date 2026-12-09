@@ -21,7 +21,7 @@ export function boxIoU(
  * Removes duplicate predictions produced when open-vocabulary synonyms
  * (e.g. "sheep" and "lamb") fire on the same animal.
  */
-export function dedupDetections(dets: Detection[], iouThresh = 0.68): Detection[] {
+export function dedupDetections(dets: Detection[], iouThresh = 0.58): Detection[] {
   const sorted = [...dets].sort((a, b) => b.confidence - a.confidence);
   const kept: Detection[] = [];
 
@@ -33,13 +33,12 @@ export function dedupDetections(dets: Detection[], iouThresh = 0.68): Detection[
       const iou = boxIoU(cand.bbox, k.bbox);
       if (iou > iouThresh) return true;
 
-      // Only suppress near-identical nested boxes (preserves smaller animals standing near/behind larger ones)
+      // Drop sliced body-part / tile-fragment sub-boxes almost wholly inside a higher-confidence box
       if (cand.species === k.species) {
         const ix = Math.max(0, Math.min(cand.bbox[2], k.bbox[2]) - Math.max(cand.bbox[0], k.bbox[0]));
         const iy = Math.max(0, Math.min(cand.bbox[3], k.bbox[3]) - Math.max(cand.bbox[1], k.bbox[1]));
         const contain = (ix * iy) / candArea;
-        const sizeRatio = candArea / Math.max(1e-6, boxArea(k.bbox));
-        if (contain > 0.92 && sizeRatio > 0.72) return true;
+        if (contain > 0.82) return true;
       }
       return false;
     });

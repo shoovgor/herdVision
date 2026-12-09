@@ -145,22 +145,27 @@ def box_iou(a, b):
     return inter / max(1e-6, area_a + area_b - inter)
 
 
-def nms_merge(items, iou_thresh=0.62):
+def box_ioa(inner, outer):
+    """Intersection over inner box area (how much of `inner` lies inside `outer`)."""
+    ix = max(0.0, min(inner[2], outer[2]) - max(inner[0], outer[0]))
+    iy = max(0.0, min(inner[3], outer[3]) - max(inner[1], outer[1]))
+    area_in = max(1e-6, (inner[2] - inner[0]) * (inner[3] - inner[1]))
+    return (ix * iy) / area_in
+
+
+def nms_merge(items, iou_thresh=0.55):
     items = sorted(items, key=lambda d: d["confidence"], reverse=True)
     kept = []
     for cand in items:
         cb = cand["bbox"]
-        c_area = max(1e-6, (cb[2] - cb[0]) * (cb[3] - cb[1]))
         dup = False
         for k in kept:
             if box_iou(cb, k["bbox"]) > iou_thresh:
                 dup = True
                 break
             if cand["class"] == k["class"]:
-                ix = max(0.0, min(cb[2], k["bbox"][2]) - max(cb[0], k["bbox"][0]))
-                iy = max(0.0, min(cb[3], k["bbox"][3]) - max(cb[1], k["bbox"][1]))
-                k_area = max(1e-6, (k["bbox"][2] - k["bbox"][0]) * (k["bbox"][3] - k["bbox"][1]))
-                if (ix * iy) / c_area > 0.90 and (c_area / k_area) > 0.65:
+                # Drop sliced body-part / tile-fragment sub-boxes almost wholly inside a fuller animal box
+                if box_ioa(cb, k["bbox"]) > 0.80:
                     dup = True
                     break
         if not dup:
@@ -233,12 +238,12 @@ def analyse_photo(img: np.ndarray):
         ov = 0.25
         xs = [(0, int(w * (0.5 + ov / 2))), (int(w * (0.5 - ov / 2)), w)]
         ys = [(0, int(h * (0.5 + ov / 2))), (int(h * (0.5 - ov / 2)), h)]
-        margin = 12
+        margin = 18
         for x0, x1 in xs:
             for y0, y1 in ys:
                 tile = img[y0:y1, x0:x1]
                 r_tile = coco_photo.predict(
-                    tile, classes=list(COCO_LIVESTOCK.keys()), conf=max(CONF, 0.16), iou=PHOTO_IOU, imgsz=960, max_det=200, verbose=False
+                    tile, classes=list(COCO_LIVESTOCK.keys()), conf=max(CONF, 0.20), iou=0.55, imgsz=960, max_det=200, verbose=False
                 )[0]
                 if r_tile.boxes is None:
                     continue
@@ -251,16 +256,22 @@ def analyse_photo(img: np.ndarray):
                         or (y0 > 0 and ty1 < margin)
                         or (y1 < h and ty2 > (y1 - y0) - margin)
                     )
-                    gx1, gy1, gx2, gy2 = tx1 + x0, ty1 + y0, tx2 + x0, ty2 + y0
-                    if touches_seam and any(box_iou([gx1, gy1, gx2, gy2], fb) > 0.35 for fb in full_boxes):
+                    gbox = [tx1 + x0, ty1 + y0, tx2 + x0, ty2 + y0]
+                    # Use containment (IoA) rather than IoU: a half-sliced sheep has low IoU (~0.3)
+                    # against the full sheep box, but ~0.95 containment inside it!
+                    max_ioa = max((box_ioa(gbox, fb) for fb in full_boxes), default=0.0)
+                    max_iou = max((box_iou(gbox, fb) for fb in full_boxes), default=0.0)
+                    if touches_seam and max_ioa > 0.45:
+                        continue
+                    if max_ioa > 0.72 or max_iou > 0.50:
                         continue
                     label = COCO_LIVESTOCK[int(r_tile.boxes.cls[i])]
                     conf = float(r_tile.boxes.conf[i])
-                    candidates.append({"bbox": [gx1, gy1, gx2, gy2], "class": label, "confidence": conf})
+                    candidates.append({"bbox": gbox, "class": label, "confidence": conf})
 
     # 3. YOLO-World pass for non-COCO species (goat, camel) + fallback if coco_photo unavailable
     world = get_detector("primary")
-    r_w = world.predict(img, conf=max(CONF, 0.22), iou=0.60, imgsz=1024, agnostic_nms=True, max_det=300, verbose=False)[0]
+    r_w = world.predict(img, conf=max(CONF, 0.25), iou=0.55, imgsz=1024, agnostic_nms=True, max_det=300, verbose=False)[0]
     if r_w.boxes is not None:
         for i in range(len(r_w.boxes)):
             bbox = r_w.boxes.xyxy[i].tolist()
@@ -269,15 +280,15 @@ def analyse_photo(img: np.ndarray):
             conf = float(r_w.boxes.conf[i])
             if coco_photo is not None and label in ("sheep", "cow", "horse"):
                 # Keep YOLO-World detection only if COCO missed this region completely
-                if any(box_iou(bbox, c["bbox"]) > 0.30 for c in candidates):
+                if any(box_iou(bbox, c["bbox"]) > 0.25 or box_ioa(bbox, c["bbox"]) > 0.65 for c in candidates):
                     continue
             elif coco_photo is not None and label in ("goat", "camel"):
                 # Do not override a high-confidence COCO sheep/cow/horse box with a low-confidence goat guess
-                if any(box_iou(bbox, c["bbox"]) > 0.45 and c["confidence"] >= conf for c in candidates):
+                if any((box_iou(bbox, c["bbox"]) > 0.40 or box_ioa(bbox, c["bbox"]) > 0.70) and c["confidence"] >= conf for c in candidates):
                     continue
             candidates.append({"bbox": bbox, "class": label, "confidence": conf})
 
-    merged = nms_merge(candidates, iou_thresh=0.62)
+    merged = nms_merge(candidates, iou_thresh=0.55)
     refine_species_with_embedding_gemma(img, merged)
     out = [
         {
