@@ -153,19 +153,22 @@ def box_ioa(inner, outer):
     return (ix * iy) / area_in
 
 
-def nms_merge(items, iou_thresh=0.55):
+def nms_merge(items, iou_thresh=0.58):
     items = sorted(items, key=lambda d: d["confidence"], reverse=True)
     kept = []
     for cand in items:
         cb = cand["bbox"]
+        ch = max(1e-6, cb[3] - cb[1])
         dup = False
         for k in kept:
-            if box_iou(cb, k["bbox"]) > iou_thresh:
+            kb = k["bbox"]
+            if box_iou(cb, kb) > iou_thresh:
                 dup = True
                 break
             if cand["class"] == k["class"]:
-                # Drop sliced body-part / tile-fragment sub-boxes almost wholly inside a fuller animal box
-                if box_ioa(cb, k["bbox"]) > 0.80:
+                # Drop inner body-part sub-boxes, but keep animals whose head peeks above the front animal
+                peeks_above = cb[1] < kb[1] - 0.06 * ch
+                if not peeks_above and box_ioa(cb, kb) > 0.88:
                     dup = True
                     break
         if not dup:
@@ -263,7 +266,8 @@ def analyse_photo(img: np.ndarray):
                     max_iou = max((box_iou(gbox, fb) for fb in full_boxes), default=0.0)
                     if touches_seam and max_ioa > 0.45:
                         continue
-                    if max_ioa > 0.72 or max_iou > 0.50:
+                    peeks_above_full = any(gbox[1] < fb[1] - 0.06 * max(1e-6, gbox[3] - gbox[1]) for fb in full_boxes if box_ioa(gbox, fb) > 0.50)
+                    if (not peeks_above_full and max_ioa > 0.85) or max_iou > 0.55:
                         continue
                     label = COCO_LIVESTOCK[int(r_tile.boxes.cls[i])]
                     conf = float(r_tile.boxes.conf[i])

@@ -33,12 +33,14 @@ export function dedupDetections(dets: Detection[], iouThresh = 0.58): Detection[
       const iou = boxIoU(cand.bbox, k.bbox);
       if (iou > iouThresh) return true;
 
-      // Drop sliced body-part / tile-fragment sub-boxes almost wholly inside a higher-confidence box
+      // Drop inner body-part sub-boxes, but keep animals whose head peeks above the front animal
       if (cand.species === k.species) {
+        const candH = Math.max(1e-6, cand.bbox[3] - cand.bbox[1]);
+        const peeksAbove = cand.bbox[1] < k.bbox[1] - 0.06 * candH;
         const ix = Math.max(0, Math.min(cand.bbox[2], k.bbox[2]) - Math.max(cand.bbox[0], k.bbox[0]));
         const iy = Math.max(0, Math.min(cand.bbox[3], k.bbox[3]) - Math.max(cand.bbox[1], k.bbox[1]));
         const contain = (ix * iy) / candArea;
-        if (contain > 0.82) return true;
+        if (!peeksAbove && contain > 0.88) return true;
       }
       return false;
     });

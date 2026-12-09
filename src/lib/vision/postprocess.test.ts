@@ -32,4 +32,13 @@ describe("dedupDetections", () => {
     expect(res).toHaveLength(1);
     expect(res[0].confidence).toBe(0.91);
   });
+
+  it("keeps a peeking animal behind a foreground animal when its head sticks out above", () => {
+    const dets: Detection[] = [
+      { bbox: [0.0, 0.49, 0.22, 0.88], species: "sheep", confidence: 0.85, trackId: 1 },
+      { bbox: [0.0, 0.44, 0.06, 0.76], species: "sheep", confidence: 0.55, trackId: 2 },
+    ];
+    const res = dedupDetections(dets);
+    expect(res).toHaveLength(2);
+  });
 });
