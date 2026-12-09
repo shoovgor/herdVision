@@ -237,22 +237,21 @@ def analyse_photo(img: np.ndarray):
                 full_boxes.append(bbox)
                 candidates.append({"bbox": bbox, "class": label, "confidence": conf})
 
-        # 2. 2x2 overlapping tiles to zoom into distant blurry background sheep & occluded lambs
-        ov = 0.25
-        xs = [(0, int(w * (0.5 + ov / 2))), (int(w * (0.5 - ov / 2)), w)]
-        ys = [(0, int(h * (0.5 + ov / 2))), (int(h * (0.5 - ov / 2)), h)]
-        margin = 18
-        for x0, x1 in xs:
-            for y0, y1 in ys:
+        # 2. Tiled passes: 2x2 full grid + 3-column horizon zoom strip for distant herd rows
+        def run_tiles(tile_rects, tile_conf, max_rel_area=1.0):
+            margin = 18
+            ref_boxes = [c["bbox"] for c in candidates]
+            for x0, y0, x1, y1 in tile_rects:
                 tile = img[y0:y1, x0:x1]
+                if tile.size == 0:
+                    continue
                 r_tile = coco_photo.predict(
-                    tile, classes=list(COCO_LIVESTOCK.keys()), conf=max(CONF, 0.20), iou=0.55, imgsz=960, max_det=200, verbose=False
+                    tile, classes=list(COCO_LIVESTOCK.keys()), conf=tile_conf, iou=0.55, imgsz=960, max_det=200, verbose=False
                 )[0]
                 if r_tile.boxes is None:
                     continue
                 for i in range(len(r_tile.boxes)):
                     tx1, ty1, tx2, ty2 = r_tile.boxes.xyxy[i].tolist()
-                    # Skip partial boxes clipped by an internal tile seam
                     touches_seam = (
                         (x0 > 0 and tx1 < margin)
                         or (x1 < w and tx2 > (x1 - x0) - margin)
@@ -260,18 +259,38 @@ def analyse_photo(img: np.ndarray):
                         or (y1 < h and ty2 > (y1 - y0) - margin)
                     )
                     gbox = [tx1 + x0, ty1 + y0, tx2 + x0, ty2 + y0]
-                    # Use containment (IoA) rather than IoU: a half-sliced sheep has low IoU (~0.3)
-                    # against the full sheep box, but ~0.95 containment inside it!
-                    max_ioa = max((box_ioa(gbox, fb) for fb in full_boxes), default=0.0)
-                    max_iou = max((box_iou(gbox, fb) for fb in full_boxes), default=0.0)
-                    if touches_seam and max_ioa > 0.45:
+                    rel_area = ((gbox[2] - gbox[0]) * (gbox[3] - gbox[1])) / max(1.0, float(w * h))
+                    if rel_area > max_rel_area:
                         continue
-                    peeks_above_full = any(gbox[1] < fb[1] - 0.06 * max(1e-6, gbox[3] - gbox[1]) for fb in full_boxes if box_ioa(gbox, fb) > 0.50)
-                    if (not peeks_above_full and max_ioa > 0.85) or max_iou > 0.55:
+                    max_ioa = max((box_ioa(gbox, fb) for fb in ref_boxes), default=0.0)
+                    max_iou = max((box_iou(gbox, fb) for fb in ref_boxes), default=0.0)
+                    if touches_seam and max_ioa > 0.40:
+                        continue
+                    peeks_above = any(
+                        gbox[1] < fb[1] - 0.06 * max(1e-6, gbox[3] - gbox[1])
+                        for fb in ref_boxes
+                        if box_ioa(gbox, fb) > 0.50
+                    )
+                    if (not peeks_above and max_ioa > 0.82) or max_iou > 0.52:
                         continue
                     label = COCO_LIVESTOCK[int(r_tile.boxes.cls[i])]
                     conf = float(r_tile.boxes.conf[i])
                     candidates.append({"bbox": gbox, "class": label, "confidence": conf})
+
+        ov = 0.25
+        xs = [(0, int(w * (0.5 + ov / 2))), (int(w * (0.5 - ov / 2)), w)]
+        ys = [(0, int(h * (0.5 + ov / 2))), (int(h * (0.5 - ov / 2)), h)]
+        run_tiles([(x0, y0, x1, y1) for x0, x1 in xs for y0, y1 in ys], max(CONF, 0.20))
+
+        # Horizon 3x zoom strip (y = 0%..55%) for dense herds with tiny distant animals
+        if len(candidates) >= 5:
+            hy1 = int(h * 0.55)
+            horizon_rects = [
+                (0, 0, int(w * 0.42), hy1),
+                (int(w * 0.29), 0, int(w * 0.71), hy1),
+                (int(w * 0.58), 0, w, hy1),
+            ]
+            run_tiles(horizon_rects, max(CONF, 0.16), max_rel_area=0.05)
 
     # 3. YOLO-World pass for non-COCO species (goat, camel) + fallback if coco_photo unavailable
     world = get_detector("primary")

@@ -41,12 +41,12 @@ export class HttpInferenceClient implements InferenceClient {
     return this.baseUrl + path;
   }
 
-  private headers(): Record<string, string> | undefined {
+  private headers(): Record<string, string> {
     // Only send ngrok header when using ngrok domain to avoid CORS preflight issues on Cloudflare tunnels
     if (this.baseUrl.includes("ngrok")) {
       return { "ngrok-skip-browser-warning": "1" };
     }
-    return undefined;
+    return {};
   }
 
   private parse(camera: CameraRole, timestamp: number, json: any, started: number): FrameResult {

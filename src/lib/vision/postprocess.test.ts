@@ -10,7 +10,7 @@ describe("dedupDetections", () => {
     ];
     const res = dedupDetections(dets);
     expect(res).toHaveLength(1);
-    expect(res[0].confidence).toBe(0.33);
+    expect(res[0]?.confidence).toBe(0.33);
   });
 
   it("keeps distinct overlapping animals standing near each other", () => {
@@ -20,7 +20,7 @@ describe("dedupDetections", () => {
     ];
     const res = dedupDetections(dets);
     expect(res).toHaveLength(2);
-    expect(boxIoU(dets[0].bbox, dets[1].bbox)).toBe(0);
+    expect(boxIoU(dets[0]!.bbox, dets[1]!.bbox)).toBe(0);
   });
 
   it("drops sliced tile fragments wholly contained inside a full-animal box", () => {
@@ -30,7 +30,7 @@ describe("dedupDetections", () => {
     ];
     const res = dedupDetections(dets);
     expect(res).toHaveLength(1);
-    expect(res[0].confidence).toBe(0.91);
+    expect(res[0]?.confidence).toBe(0.91);
   });
 
   it("keeps a peeking animal behind a foreground animal when its head sticks out above", () => {

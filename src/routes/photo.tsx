@@ -4,6 +4,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  CircleDot,
   Eye,
   EyeOff,
   Home,
@@ -21,6 +22,8 @@ import {
   Upload,
   Wifi,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,7 +33,7 @@ import { PHOTO, normalizeResult, validatePhoto, type PastureResult } from "@/lib
 import { HttpInferenceClient, normalizeServiceUrl } from "@/lib/vision/client";
 import { detectPastureAnimalsInBrowser } from "@/lib/vision/browserDetector";
 import { dedupDetections } from "@/lib/vision/postprocess";
-import { SPECIES_LABEL, STORAGE_KEYS } from "@/lib/vision/constants";
+import { SPECIES_LABEL, SPECIES_LIST, STORAGE_KEYS } from "@/lib/vision/constants";
 import type { Detection, Species } from "@/lib/vision/types";
 
 const SPECIES_STYLE: Record<Species, { border: string; hoverBg: string; badge: string }> = {
@@ -41,7 +44,7 @@ const SPECIES_STYLE: Record<Species, { border: string; hoverBg: string; badge: s
   camel: { border: "border-orange-400", hoverBg: "hover:bg-orange-400/15", badge: "bg-orange-600/90" },
 };
 
-type BoxMode = "compact" | "labels" | "hidden";
+type BoxMode = "dots" | "compact" | "labels" | "hidden";
 
 const SPECIES_OPTIONS = [
   { key: "Адуу", label: "Адуу (Horse)" },
@@ -76,6 +79,7 @@ function PhotoCounting() {
   const [minConf, setMinConf] = useState(0.15);
   const [boxMode, setBoxMode] = useState<BoxMode>("compact");
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [zoomed, setZoomed] = useState(false);
   const [addPinMode, setAddPinMode] = useState(false);
   const [pinSpecies, setPinSpecies] = useState<Species>("sheep");
   const [notes, setNotes] = useState("");
@@ -118,6 +122,8 @@ function PhotoCounting() {
       setFile(next);
       setEntries([]);
       setDetections([]);
+      setZoomed(false);
+      setAddPinMode(false);
       setNotes("");
     }
   }
@@ -159,6 +165,15 @@ function PhotoCounting() {
     }
 
     const active = cleaned.filter((d) => d.confidence >= threshold);
+    // Auto-select clean dot view on dense herds (18+ animals) so boxes don't crowd distant heads
+    if (active.length >= 18) {
+      setBoxMode("dots");
+    } else if (boxMode === "hidden") {
+      setBoxMode("compact");
+    }
+    if (active[0]) {
+      setPinSpecies(active[0].species);
+    }
     syncEntriesFromDetections(active, true);
   }
 
@@ -176,7 +191,7 @@ function PhotoCounting() {
     const dets: Detection[] = [];
 
     for (let i = 0; i < count; i++) {
-      const species = speciesList[Math.floor(Math.random() * speciesList.length)];
+      const species = speciesList[Math.floor(Math.random() * speciesList.length)] ?? "sheep";
       const w = 0.12 + Math.random() * 0.16;
       const h = 0.12 + Math.random() * 0.16;
       const x = 0.08 + Math.random() * (0.84 - w);
@@ -392,73 +407,132 @@ function PhotoCounting() {
           >
             {preview ? (
               <div
-                onClick={addManualPin}
-                className={`relative inline-block max-w-full leading-none ${addPinMode ? "cursor-crosshair" : ""}`}
+                className={
+                  zoomed
+                    ? "max-h-[600px] w-full overflow-auto p-1"
+                    : "flex w-full items-center justify-center"
+                }
               >
-                <img
-                  src={preview}
-                  alt="Сонгосон бэлчээрийн зураг"
-                  className="block max-h-[560px] max-w-full h-auto w-auto select-none"
-                  onError={() => {
-                    setFile(null);
-                    setError("Зургийг нээж чадсангүй. Өөр зураг сонгоно уу.");
-                  }}
-                />
+                <div
+                  onClick={addManualPin}
+                  className={`relative inline-block leading-none ${
+                    zoomed ? "w-[180%] max-w-none" : "max-w-full"
+                  } ${addPinMode ? "cursor-crosshair" : ""}`}
+                >
+                  <img
+                    src={preview}
+                    alt="Сонгосон бэлчээрийн зураг"
+                    className={`block select-none ${
+                      zoomed ? "w-full h-auto" : "max-h-[560px] max-w-full h-auto w-auto"
+                    }`}
+                    onError={() => {
+                      setFile(null);
+                      setError("Зургийг нээж чадсангүй. Өөр зураг сонгоно уу.");
+                    }}
+                  />
 
-                {/* Pixel-exact detections overlay */}
-                {boxMode !== "hidden" && visibleDetections.length > 0 && (
-                  <div className={`absolute inset-0 ${addPinMode ? "pointer-events-none" : ""}`}>
-                    {visibleDetections.map((d, i) => {
-                      const [x1, y1, x2, y2] = d.bbox;
-                      const left = `${Math.min(x1, x2) * 100}%`;
-                      const top = `${Math.min(y1, y2) * 100}%`;
-                      const width = `${Math.abs(x2 - x1) * 100}%`;
-                      const height = `${Math.abs(y2 - y1) * 100}%`;
-                      const label = SPECIES_LABEL[d.species] || d.species;
-                      const style = SPECIES_STYLE[d.species] ?? SPECIES_STYLE.sheep;
-                      const isLowConf = d.confidence < 0.4;
-                      const isHovered = hoveredIdx === i;
-                      const dimmed = hoveredIdx !== null && !isHovered;
+                  {/* Pixel-exact detections overlay */}
+                  {boxMode !== "hidden" && visibleDetections.length > 0 && (
+                    <div className={`absolute inset-0 ${addPinMode ? "pointer-events-none" : ""}`}>
+                      {visibleDetections.map((d, i) => {
+                        const [x1, y1, x2, y2] = d.bbox;
+                        const left = `${Math.min(x1, x2) * 100}%`;
+                        const top = `${Math.min(y1, y2) * 100}%`;
+                        const width = `${Math.abs(x2 - x1) * 100}%`;
+                        const height = `${Math.abs(y2 - y1) * 100}%`;
+                        const label = SPECIES_LABEL[d.species] || d.species;
+                        const style = SPECIES_STYLE[d.species] ?? SPECIES_STYLE.sheep;
+                        const isLowConf = d.confidence < 0.4;
+                        const isHovered = hoveredIdx === i;
+                        const dimmed = hoveredIdx !== null && !isHovered;
 
-                      return (
-                        <div
-                          key={`${d.trackId ?? i}-${x1}-${y1}`}
-                          style={{ left, top, width, height }}
-                          onMouseEnter={() => setHoveredIdx(i)}
-                          onMouseLeave={() => setHoveredIdx(null)}
-                          className={`group absolute rounded-[3px] border-[1.5px] transition-all ${style.border} ${style.hoverBg} ${
-                            isLowConf ? "border-dashed" : "border-solid"
-                          } ${isHovered ? "z-20 ring-2 ring-white/80" : "z-10"} ${dimmed ? "opacity-45" : "opacity-100"}`}
-                        >
-                          <span
-                            className={`absolute left-0.5 top-0.5 flex items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-[2px] ${style.badge}`}
+                        if (boxMode === "dots") {
+                          return (
+                            <div
+                              key={`${d.trackId ?? i}-${x1}-${y1}`}
+                              style={{ left, top, width, height }}
+                              className={`pointer-events-none absolute rounded-[3px] transition-all ${
+                                isHovered
+                                  ? `z-20 border-[1.5px] ${style.border} ${style.hoverBg} ring-2 ring-white/80`
+                                  : "z-10 border border-transparent"
+                              } ${dimmed ? "opacity-45" : "opacity-100"}`}
+                            >
+                              <div
+                                onMouseEnter={() => setHoveredIdx(i)}
+                                onMouseLeave={() => setHoveredIdx(null)}
+                                className={`pointer-events-auto absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center justify-center shadow-md transition-transform ${
+                                  isHovered
+                                    ? `gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold text-white ${style.badge} ring-2 ring-white scale-110`
+                                    : `h-5 min-w-5 rounded-full px-1 text-[9px] font-bold text-white ${style.badge} ${
+                                        isLowConf ? "ring-1 ring-dashed ring-white/75 opacity-85" : "ring-1 ring-white/90"
+                                      }`
+                                }`}
+                              >
+                                {isHovered ? (
+                                  <>
+                                    <span className="opacity-85">#{i + 1}</span>
+                                    <span>{label}</span>
+                                    <span>{Math.round(d.confidence * 100)}%</span>
+                                    <button
+                                      type="button"
+                                      title="Энэ хүрээг хасах"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        removeDetection(d);
+                                      }}
+                                      className="ml-0.5 rounded-full px-1 text-xs leading-none text-white/90 hover:bg-black/30 hover:text-white"
+                                    >
+                                      ×
+                                    </button>
+                                  </>
+                                ) : (
+                                  <span>{i + 1}</span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div
+                            key={`${d.trackId ?? i}-${x1}-${y1}`}
+                            style={{ left, top, width, height }}
+                            onMouseEnter={() => setHoveredIdx(i)}
+                            onMouseLeave={() => setHoveredIdx(null)}
+                            className={`group absolute rounded-[3px] border-[1.5px] transition-all ${style.border} ${style.hoverBg} ${
+                              isLowConf ? "border-dashed" : "border-solid"
+                            } ${isHovered ? "z-20 ring-2 ring-white/80" : "z-10"} ${dimmed ? "opacity-45" : "opacity-100"}`}
                           >
-                            {boxMode === "labels" || isHovered ? (
-                              <>
-                                <span className="opacity-80">#{i + 1}</span>
-                                <span>{label}</span>
-                                <span>{Math.round(d.confidence * 100)}%</span>
-                                <button
-                                  type="button"
-                                  title="Энэ хүрээг хасах"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    removeDetection(d);
-                                  }}
-                                  className="ml-0.5 rounded px-1 text-xs leading-none text-white/90 hover:bg-black/30 hover:text-white"
-                                >
-                                  ×
-                                </button>
-                              </>
-                            ) : (
-                              <span>#{i + 1}</span>
-                            )}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                            <span
+                              className={`absolute left-0.5 top-0.5 flex items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-[2px] ${style.badge}`}
+                            >
+                              {boxMode === "labels" || isHovered ? (
+                                <>
+                                  <span className="opacity-80">#{i + 1}</span>
+                                  <span>{label}</span>
+                                  <span>{Math.round(d.confidence * 100)}%</span>
+                                  <button
+                                    type="button"
+                                    title="Энэ хүрээг хасах"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      removeDetection(d);
+                                    }}
+                                    className="ml-0.5 rounded px-1 text-xs leading-none text-white/90 hover:bg-black/30 hover:text-white"
+                                  >
+                                    ×
+                                  </button>
+                                </>
+                              ) : (
+                                <span>#{i + 1}</span>
+                              )}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="flex flex-col items-center gap-4 px-6 py-16 text-center">
@@ -471,128 +545,215 @@ function PhotoCounting() {
             )}
 
             {file && (
-              <Button
-                variant="secondary"
-                size="icon"
-                className="absolute right-3 top-3 z-30"
-                title="Зураг арилгах"
-                aria-label="Зураг арилгах"
-                onClick={() => {
-                  setFile(null);
-                  setEntries([]);
-                  setDetections([]);
-                  setNotes("");
-                  setError(null);
-                }}
-              >
-                <X />
-              </Button>
+              <div className="absolute right-3 top-3 z-30 flex items-center gap-1.5">
+                <Button
+                  variant="secondary"
+                  size="icon"
+                  title={zoomed ? "Хэвийн хэмжээнд буцаах" : "Зургийг 2× томруулах"}
+                  aria-label={zoomed ? "Жижигрүүлэх" : "Томруулах"}
+                  onClick={() => setZoomed((z) => !z)}
+                >
+                  {zoomed ? <ZoomOut /> : <ZoomIn />}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="icon"
+                  title="Зураг арилгах"
+                  aria-label="Зураг арилгах"
+                  onClick={() => {
+                    setFile(null);
+                    setEntries([]);
+                    setDetections([]);
+                    setZoomed(false);
+                    setAddPinMode(false);
+                    setNotes("");
+                    setError(null);
+                  }}
+                >
+                  <X />
+                </Button>
+              </div>
             )}
           </div>
 
           {/* Box display & confidence controls */}
           {detections.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card/80 px-3.5 py-2.5 text-xs">
-              <div className="flex items-center gap-2.5">
-                <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
-                <label htmlFor="conf-slider" className="font-medium text-foreground whitespace-nowrap">
-                  Итгэлцэл: {Math.round(minConf * 100)}%+
-                </label>
-                <input
-                  id="conf-slider"
-                  type="range"
-                  min={10}
-                  max={75}
-                  step={5}
-                  value={Math.round(minConf * 100)}
-                  onChange={(e) => changeMinConf(Number(e.target.value) / 100)}
-                  className="h-1.5 w-24 accent-primary cursor-pointer"
-                />
-                <span className="text-muted-foreground tabular-nums">
-                  ({visibleDetections.length}/{detections.length})
-                </span>
+            <div className="space-y-2 rounded-lg border bg-card/80 px-3.5 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
+                  <label htmlFor="conf-slider" className="font-medium text-foreground whitespace-nowrap">
+                    Итгэлцэл: {Math.round(minConf * 100)}%+
+                  </label>
+                  <input
+                    id="conf-slider"
+                    type="range"
+                    min={10}
+                    max={75}
+                    step={5}
+                    value={Math.round(minConf * 100)}
+                    onChange={(e) => changeMinConf(Number(e.target.value) / 100)}
+                    className="h-1.5 w-24 accent-primary cursor-pointer"
+                  />
+                  <span className="text-muted-foreground tabular-nums">
+                    ({visibleDetections.length}/{detections.length})
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!addPinMode && detections[0]) {
+                        setPinSpecies(detections[0].species);
+                      }
+                      setAddPinMode(!addPinMode);
+                    }}
+                    className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                      addPinMode
+                        ? "bg-emerald-600 text-white"
+                        : "border text-foreground hover:bg-secondary"
+                    }`}
+                    title="Дутуу танигдсан мал дээр зураг дээр дарж нэмэх"
+                  >
+                    <Plus className="h-3 w-3" /> {addPinMode ? "Дуусгах" : "Мал нэмэх"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoomed((z) => !z)}
+                    className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                      zoomed
+                        ? "bg-secondary text-foreground ring-1 ring-primary/40"
+                        : "text-muted-foreground hover:bg-secondary"
+                    }`}
+                    title="Зургийг 2× томруулах"
+                  >
+                    {zoomed ? <ZoomOut className="h-3 w-3" /> : <ZoomIn className="h-3 w-3" />} 2×
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBoxMode("dots")}
+                    className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                      boxMode === "dots"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:bg-secondary"
+                    }`}
+                  >
+                    <CircleDot className="h-3 w-3" /> Цэг
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBoxMode("compact")}
+                    className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                      boxMode === "compact"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:bg-secondary"
+                    }`}
+                  >
+                    Хүрээ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBoxMode("labels")}
+                    className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                      boxMode === "labels"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:bg-secondary"
+                    }`}
+                  >
+                    <Eye className="h-3 w-3" /> Шошго
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBoxMode("hidden")}
+                    className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                      boxMode === "hidden"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:bg-secondary"
+                    }`}
+                  >
+                    <EyeOff className="h-3 w-3" /> Нуух
+                  </button>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!addPinMode && detections.length > 0) {
-                      setPinSpecies(detections[0].species);
-                    }
-                    setAddPinMode(!addPinMode);
-                  }}
-                  className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
-                    addPinMode
-                      ? "bg-emerald-600 text-white"
-                      : "border text-foreground hover:bg-secondary"
-                  }`}
-                  title="Дутуу танигдсан мал дээр зураг дээр дарж нэмэх"
-                >
-                  <Plus className="h-3 w-3" /> {addPinMode ? "Зураг дээр дарна уу…" : "Мал нэмэх"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBoxMode("compact")}
-                  className={`rounded-md px-2 py-1 font-medium transition-colors ${
-                    boxMode === "compact"
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:bg-secondary"
-                  }`}
-                >
-                  Цэвэр (#1)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBoxMode("labels")}
-                  className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
-                    boxMode === "labels"
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:bg-secondary"
-                  }`}
-                >
-                  <Eye className="h-3 w-3" /> Шошго
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBoxMode("hidden")}
-                  className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
-                    boxMode === "hidden"
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:bg-secondary"
-                  }`}
-                >
-                  <EyeOff className="h-3 w-3" /> Нуух
-                </button>
-              </div>
+              {addPinMode && (
+                <div className="flex flex-wrap items-center gap-1.5 border-t pt-2">
+                  <span className="text-muted-foreground">Нэмэх төрөл сонгоод зураг дээр дарна уу:</span>
+                  {SPECIES_LIST.map((sp) => (
+                    <button
+                      key={sp}
+                      type="button"
+                      onClick={() => setPinSpecies(sp)}
+                      className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+                        pinSpecies === sp
+                          ? `${SPECIES_STYLE[sp].badge} text-white`
+                          : "bg-secondary text-muted-foreground hover:bg-secondary/80"
+                      }`}
+                    >
+                      {SPECIES_LABEL[sp]}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
           {file && (
             <div className="flex flex-wrap items-center gap-3">
-              <Button
-                size="lg"
-                disabled={analyzing}
-                onClick={() => analyzePhoto(false)}
-                className="gap-2"
-              >
-                {analyzing ? (
-                  <LoaderCircle className="h-4 w-4 motion-safe:animate-spin" />
-                ) : (
-                  <ScanSearch className="h-4 w-4" />
-                )}
-                {detections.length > 0 ? "Дахин тоолох (Browser CV)" : "Зургаас мал тоолох"}
-              </Button>
+              {serviceUrl.trim() ? (
+                <>
+                  <Button
+                    size="lg"
+                    disabled={analyzing}
+                    onClick={() => analyzePhoto(true)}
+                    title="YOLO11x + EmbeddingGemma 2 сервер ашиглан тоолох"
+                    className="gap-2"
+                  >
+                    {analyzing ? (
+                      <LoaderCircle className="h-4 w-4 motion-safe:animate-spin" />
+                    ) : (
+                      <Wifi className="h-4 w-4" />
+                    )}
+                    {detections.length > 0 ? "Дахин тоолох (YOLO)" : "YOLO серверээр тоолох"}
+                  </Button>
 
-              <Button
-                variant="outline"
-                disabled={analyzing}
-                onClick={() => analyzePhoto(true)}
-                title="YOLO-World + ByteTrack сервер ашиглан тоолох"
-                className="gap-1.5"
-              >
-                <Wifi className="h-4 w-4 text-primary" /> YOLO серверээр тоолох
-              </Button>
+                  <Button
+                    variant="outline"
+                    disabled={analyzing}
+                    onClick={() => analyzePhoto(false)}
+                    className="gap-1.5"
+                  >
+                    <ScanSearch className="h-4 w-4" /> Төхөөрөмж дээр тоолох
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button
+                    size="lg"
+                    disabled={analyzing}
+                    onClick={() => analyzePhoto(false)}
+                    className="gap-2"
+                  >
+                    {analyzing ? (
+                      <LoaderCircle className="h-4 w-4 motion-safe:animate-spin" />
+                    ) : (
+                      <ScanSearch className="h-4 w-4" />
+                    )}
+                    {detections.length > 0 ? "Дахин тоолох (Browser CV)" : "Зургаас мал тоолох"}
+                  </Button>
+
+                  <Button
+                    variant="outline"
+                    disabled={analyzing}
+                    onClick={() => analyzePhoto(true)}
+                    title="YOLO11x + EmbeddingGemma 2 сервер ашиглан тоолох"
+                    className="gap-1.5"
+                  >
+                    <Wifi className="h-4 w-4 text-primary" /> YOLO серверээр тоолох
+                  </Button>
+                </>
+              )}
 
               <Button variant="outline" onClick={() => inputRef.current?.click()}>
                 <Upload /> Өөр зураг
