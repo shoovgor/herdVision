@@ -12,14 +12,18 @@ Endpoints (contract mirrored in src/lib/vision/client.ts):
     POST /calibrate    calibration (JSON) - stored and used when detect_pair omits it
     GET  /health
 """
-import io, json, os, time
+import io, json, os, time, traceback
 import numpy as np
 import cv2
-from PIL import Image
+import torch
+from PIL import Image, ImageFile, ImageOps
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from scipy.optimize import linear_sum_assignment
 from ultralytics import YOLO
+
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 CLASSES = [
     "sheep", "lamb", "ram", "ewe",
@@ -132,7 +136,13 @@ def get_detector(cam: str):
 
 
 def load(upload: UploadFile) -> np.ndarray:
-    return cv2.cvtColor(np.array(Image.open(io.BytesIO(upload.file.read())).convert("RGB")), cv2.COLOR_RGB2BGR)
+    raw = upload.file.read()
+    pil = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
+    # Cap ultra-large images so 8-pass tiled inference never runs out of GPU VRAM
+    max_side = 2400
+    if max(pil.size) > max_side:
+        pil.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    return cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
 
 
 def iou_mask(a, b):
@@ -183,7 +193,7 @@ def nms_merge(items, iou_thresh=0.58):
 
 
 def embed_crops(img: np.ndarray, items: list[dict]) -> list[np.ndarray | None]:
-    """Batch-encode detected animal crops using EmbeddingGemma 2 (normalized 768-D vectors)."""
+    """Batch-encode detected animal crops using EmbeddingGemma 2 (VRAM-safe mini-batches)."""
     if embed_model is None or not items:
         return [None] * len(items)
     h, w = img.shape[:2]
@@ -194,14 +204,26 @@ def embed_crops(img: np.ndarray, items: list[dict]) -> list[np.ndarray | None]:
         x1, y1 = max(0, x1), max(0, y1)
         x2, y2 = min(w, x2), min(h, y2)
         if x2 - x1 >= 12 and y2 - y1 >= 12:
-            pil_crops.append(Image.fromarray(rgb[y1:y2, x1:x2]))
+            crop = Image.fromarray(rgb[y1:y2, x1:x2])
+            crop.thumbnail((384, 384), Image.Resampling.BILINEAR)
+            pil_crops.append(crop)
             valid_idx.append(idx)
     out: list[np.ndarray | None] = [None] * len(items)
     if not pil_crops:
         return out
-    vecs = np.asarray(embed_model.encode(pil_crops, normalize_embeddings=True), dtype=np.float32)
-    for idx, vec in zip(valid_idx, vecs):
-        out[idx] = vec
+    try:
+        with torch.inference_mode():
+            vecs = np.asarray(
+                embed_model.encode(pil_crops, batch_size=8, normalize_embeddings=True, show_progress_bar=False),
+                dtype=np.float32,
+            )
+        for idx, vec in zip(valid_idx, vecs):
+            out[idx] = vec
+    except Exception as e:
+        print("EmbeddingGemma encode skipped (VRAM/crop error):", e)
+    finally:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
     return out
 
 
@@ -209,29 +231,37 @@ def refine_species_with_embedding_gemma(img: np.ndarray, items: list[dict]) -> l
     """Zero-shot false-positive rejection (trees/grass) + species verification via EmbeddingGemma 2."""
     if embed_model is None or embed_species_protos is None or not items:
         return items
-    uncertain_idx = [i for i, d in enumerate(items) if d["confidence"] < CLS_CHECK_BELOW]
+    # Sort lowest-confidence first and cap at 36 crops so dense 150+ herds stay fast & VRAM-safe
+    uncertain_idx = sorted(
+        [i for i, d in enumerate(items) if d["confidence"] < CLS_CHECK_BELOW],
+        key=lambda i: items[i]["confidence"],
+    )[:36]
     if not uncertain_idx:
         return items
-    uncertain = [items[i] for i in uncertain_idx]
-    vecs = embed_crops(img, uncertain)
-    drop_ids = set()
-    for idx, d, vec in zip(uncertain_idx, uncertain, vecs):
-        if vec is None:
-            continue
-        sims = embed_species_protos @ vec
-        best_animal_sim = float(np.max(sims))
-        # Reject low-confidence hallucinations (tree branches, bushes, rocks, empty grass)
-        if embed_bg_protos is not None and d["confidence"] < 0.42:
-            best_bg_sim = float(np.max(embed_bg_protos @ vec))
-            if best_bg_sim >= best_animal_sim - 0.02:
-                drop_ids.add(idx)
+    try:
+        uncertain = [items[i] for i in uncertain_idx]
+        vecs = embed_crops(img, uncertain)
+        drop_ids = set()
+        for idx, d, vec in zip(uncertain_idx, uncertain, vecs):
+            if vec is None:
                 continue
-        order = np.argsort(-sims)
-        best_i, second_i = int(order[0]), int(order[1])
-        # Only override YOLO species when EmbeddingGemma 2 has a clear semantic margin
-        if float(sims[best_i] - sims[second_i]) >= 0.04:
-            d["class"] = embed_species_keys[best_i]
-    return [d for i, d in enumerate(items) if i not in drop_ids]
+            sims = embed_species_protos @ vec
+            best_animal_sim = float(np.max(sims))
+            # Reject low-confidence hallucinations (tree branches, bushes, rocks, empty grass)
+            if embed_bg_protos is not None and d["confidence"] < 0.42:
+                best_bg_sim = float(np.max(embed_bg_protos @ vec))
+                if best_bg_sim >= best_animal_sim - 0.02:
+                    drop_ids.add(idx)
+                    continue
+            order = np.argsort(-sims)
+            best_i, second_i = int(order[0]), int(order[1])
+            # Only override YOLO species when EmbeddingGemma 2 has a clear semantic margin
+            if float(sims[best_i] - sims[second_i]) >= 0.04:
+                d["class"] = embed_species_keys[best_i]
+        return [d for i, d in enumerate(items) if i not in drop_ids]
+    except Exception as e:
+        print("EmbeddingGemma refine fallback:", e)
+        return items
 
 
 def analyse_photo(img: np.ndarray):
@@ -509,25 +539,37 @@ def detect(
     mode: str = Form("stream"),
 ):
     t = time.time()
-    dets, w, h = analyse(camera, load(image), is_photo=(mode == "photo"))
-    return {"detections": dets, "image_width": w, "image_height": h, "latency_ms": (time.time() - t) * 1000}
+    try:
+        dets, w, h = analyse(camera, load(image), is_photo=(mode == "photo"))
+        return {"detections": dets, "image_width": w, "image_height": h, "latency_ms": (time.time() - t) * 1000}
+    except Exception as e:
+        traceback.print_exc()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return JSONResponse({"detail": f"{type(e).__name__}: {e}"}, status_code=500)
 
 
 @app.post("/detect_pair")
 def detect_pair(image_a: UploadFile = File(...), image_b: UploadFile = File(...), timestamp: str = Form("0"),
                 calibration_json: str | None = Form(None, alias="calibration")):
     t = time.time()
-    img_a, img_b = load(image_a), load(image_b)
-    a, wa, ha = analyse("primary", img_a)
-    b, wb, hb = analyse("secondary", img_b)
-    cal = json.loads(calibration_json) if calibration_json else calibration
-    if cal:
-        emb_a = embed_crops(img_a, a) if embed_model is not None else None
-        emb_b = embed_crops(img_b, b) if embed_model is not None else None
-        fusion.fuse(a, wa, ha, b, wb, hb, cal, emb_a=emb_a, emb_b=emb_b)
-    ms = (time.time() - t) * 1000
-    return {"primary": {"detections": a, "image_width": wa, "image_height": ha, "latency_ms": ms},
-            "secondary": {"detections": b, "image_width": wb, "image_height": hb, "latency_ms": ms}}
+    try:
+        img_a, img_b = load(image_a), load(image_b)
+        a, wa, ha = analyse("primary", img_a)
+        b, wb, hb = analyse("secondary", img_b)
+        cal = json.loads(calibration_json) if calibration_json else calibration
+        if cal:
+            emb_a = embed_crops(img_a, a) if embed_model is not None else None
+            emb_b = embed_crops(img_b, b) if embed_model is not None else None
+            fusion.fuse(a, wa, ha, b, wb, hb, cal, emb_a=emb_a, emb_b=emb_b)
+        ms = (time.time() - t) * 1000
+        return {"primary": {"detections": a, "image_width": wa, "image_height": ha, "latency_ms": ms},
+                "secondary": {"detections": b, "image_width": wb, "image_height": hb, "latency_ms": ms}}
+    except Exception as e:
+        traceback.print_exc()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return JSONResponse({"detail": f"{type(e).__name__}: {e}"}, status_code=500)
 
 
 if __name__ == "__main__":

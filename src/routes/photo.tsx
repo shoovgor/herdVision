@@ -33,7 +33,7 @@ import { PHOTO, normalizeResult, validatePhoto, type PastureResult } from "@/lib
 import { HttpInferenceClient, normalizeServiceUrl } from "@/lib/vision/client";
 import { detectPastureAnimalsInBrowser } from "@/lib/vision/browserDetector";
 import { dedupDetections } from "@/lib/vision/postprocess";
-import { SPECIES_LABEL, SPECIES_LIST, STORAGE_KEYS } from "@/lib/vision/constants";
+import { SPECIES_LABEL, SPECIES_LIST, STORAGE_KEYS, VISION } from "@/lib/vision/constants";
 import type { Detection, Species } from "@/lib/vision/types";
 
 const SPECIES_STYLE: Record<Species, { border: string; hoverBg: string; badge: string }> = {
@@ -230,6 +230,45 @@ function PhotoCounting() {
     }
   }
 
+  /** Normalize any browser-decoded photo (CMYK/AVIF-renamed JPEG/huge DSLR) into a crisp <=2048px RGB JPEG. */
+  async function prepareUploadBlob(srcFile: File): Promise<Blob> {
+    if (typeof window === "undefined") return srcFile;
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(srcFile);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const maxSide = 2048;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(srcFile);
+          return;
+        }
+        if (Math.max(w, h) > maxSide) {
+          const scale = maxSide / Math.max(w, h);
+          w = Math.round(w * scale);
+          h = Math.round(h * scale);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(srcFile);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        canvas.toBlob((blob) => resolve(blob ?? srcFile), "image/jpeg", 0.9);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve(srcFile);
+      };
+      img.src = url;
+    });
+  }
+
   async function analyzePhoto(useYolo = false) {
     if (!file || analyzing) return;
     setAnalyzing(true);
@@ -246,7 +285,11 @@ function PhotoCounting() {
         }
         localStorage.setItem(STORAGE_KEYS.inferenceUrl, cleanUrl);
         const client = new HttpInferenceClient(cleanUrl);
-        const frame = await client.detect("primary", file, Date.now(), { mode: "photo", timeoutMs: 35000 });
+        const uploadBlob = await prepareUploadBlob(file);
+        const frame = await client.detect("primary", uploadBlob, Date.now(), {
+          mode: "photo",
+          timeoutMs: VISION.PHOTO_TIMEOUT_MS,
+        });
         dets = frame.detections;
       } else {
         // High-performance in-browser Computer Vision directly from image pixels
