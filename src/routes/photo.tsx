@@ -76,7 +76,7 @@ function PhotoCounting() {
   const [preview, setPreview] = useState("");
   const [entries, setEntries] = useState<SpeciesCount[]>([]);
   const [detections, setDetections] = useState<Detection[]>([]);
-  const [minConf, setMinConf] = useState(0.15);
+  const [minConf, setMinConf] = useState(0.20);
   const [boxMode, setBoxMode] = useState<BoxMode>("compact");
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [zoomed, setZoomed] = useState(false);

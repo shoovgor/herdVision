@@ -58,6 +58,11 @@ SPECIES_PROMPTS = {
     "camel": "a photo of a two-humped Bactrian camel",
 }
 
+BACKGROUND_PROMPTS = [
+    "tree branches, bushes, green leaves, or forest background with no animals",
+    "empty grass, pasture ground, dirt, rocks, wood, fence, or sky without livestock",
+]
+
 # ---- models -------------------------------------------------------------------
 def load_detector():
     try:
@@ -78,21 +83,22 @@ def load_coco_photo_detector():
 
 def load_embedding_gemma():
     if not USE_EMBEDDINGGEMMA:
-        return None, None, None
+        return None, None, None, None
     try:
         from sentence_transformers import SentenceTransformer
         print(f"Loading {EMBED_MODEL_NAME}...")
         em = SentenceTransformer(EMBED_MODEL_NAME, token=os.getenv("HF_TOKEN") or None)
         keys = list(SPECIES_PROMPTS.keys())
-        proto = em.encode(list(SPECIES_PROMPTS.values()), normalize_embeddings=True)
-        return em, keys, np.asarray(proto, dtype=np.float32)
+        proto = np.asarray(em.encode(list(SPECIES_PROMPTS.values()), normalize_embeddings=True), dtype=np.float32)
+        bg = np.asarray(em.encode(BACKGROUND_PROMPTS, normalize_embeddings=True), dtype=np.float32)
+        return em, keys, proto, bg
     except Exception as e:
         print("EmbeddingGemma disabled (set HF_TOKEN & install sentence-transformers>=6.1.0 to enable):", e)
-        return None, None, None
+        return None, None, None, None
 
 det = {"primary": load_detector()}
 coco_photo = load_coco_photo_detector()
-embed_model, embed_species_keys, embed_species_protos = load_embedding_gemma()
+embed_model, embed_species_keys, embed_species_protos, embed_bg_protos = load_embedding_gemma()
 seg = YOLO("yolo11n-seg.pt")
 cls = YOLO("yolo11n-cls.pt")
 obb = YOLO("yolo11n-obb.pt") if USE_OBB else None
@@ -199,23 +205,33 @@ def embed_crops(img: np.ndarray, items: list[dict]) -> list[np.ndarray | None]:
     return out
 
 
-def refine_species_with_embedding_gemma(img: np.ndarray, items: list[dict]):
-    """Zero-shot species verification on uncertain crops (e.g. sheep vs goat, yak, camel)."""
+def refine_species_with_embedding_gemma(img: np.ndarray, items: list[dict]) -> list[dict]:
+    """Zero-shot false-positive rejection (trees/grass) + species verification via EmbeddingGemma 2."""
     if embed_model is None or embed_species_protos is None or not items:
-        return
-    uncertain = [d for d in items if d["confidence"] < CLS_CHECK_BELOW]
-    if not uncertain:
-        return
+        return items
+    uncertain_idx = [i for i, d in enumerate(items) if d["confidence"] < CLS_CHECK_BELOW]
+    if not uncertain_idx:
+        return items
+    uncertain = [items[i] for i in uncertain_idx]
     vecs = embed_crops(img, uncertain)
-    for d, vec in zip(uncertain, vecs):
+    drop_ids = set()
+    for idx, d, vec in zip(uncertain_idx, uncertain, vecs):
         if vec is None:
             continue
         sims = embed_species_protos @ vec
+        best_animal_sim = float(np.max(sims))
+        # Reject low-confidence hallucinations (tree branches, bushes, rocks, empty grass)
+        if embed_bg_protos is not None and d["confidence"] < 0.36:
+            best_bg_sim = float(np.max(embed_bg_protos @ vec))
+            if best_bg_sim >= best_animal_sim:
+                drop_ids.add(idx)
+                continue
         order = np.argsort(-sims)
         best_i, second_i = int(order[0]), int(order[1])
         # Only override YOLO species when EmbeddingGemma 2 has a clear semantic margin
         if float(sims[best_i] - sims[second_i]) >= 0.04:
             d["class"] = embed_species_keys[best_i]
+    return [d for i, d in enumerate(items) if i not in drop_ids]
 
 
 def analyse_photo(img: np.ndarray):
@@ -238,7 +254,7 @@ def analyse_photo(img: np.ndarray):
                 candidates.append({"bbox": bbox, "class": label, "confidence": conf})
 
         # 2. Tiled passes: 2x2 full grid + 3-column horizon zoom strip for distant herd rows
-        def run_tiles(tile_rects, tile_conf, max_rel_area=1.0):
+        def run_tiles(tile_rects, tile_conf, max_rel_area=1.0, drop_bottom_seam=False):
             margin = 18
             ref_boxes = [c["bbox"] for c in candidates]
             for x0, y0, x1, y1 in tile_rects:
@@ -252,11 +268,14 @@ def analyse_photo(img: np.ndarray):
                     continue
                 for i in range(len(r_tile.boxes)):
                     tx1, ty1, tx2, ty2 = r_tile.boxes.xyxy[i].tolist()
+                    touches_bottom = y1 < h and ty2 > (y1 - y0) - margin
+                    if drop_bottom_seam and touches_bottom:
+                        continue
                     touches_seam = (
                         (x0 > 0 and tx1 < margin)
                         or (x1 < w and tx2 > (x1 - x0) - margin)
                         or (y0 > 0 and ty1 < margin)
-                        or (y1 < h and ty2 > (y1 - y0) - margin)
+                        or touches_bottom
                     )
                     gbox = [tx1 + x0, ty1 + y0, tx2 + x0, ty2 + y0]
                     rel_area = ((gbox[2] - gbox[0]) * (gbox[3] - gbox[1])) / max(1.0, float(w * h))
@@ -264,14 +283,14 @@ def analyse_photo(img: np.ndarray):
                         continue
                     max_ioa = max((box_ioa(gbox, fb) for fb in ref_boxes), default=0.0)
                     max_iou = max((box_iou(gbox, fb) for fb in ref_boxes), default=0.0)
-                    if touches_seam and max_ioa > 0.40:
+                    if touches_seam and max_ioa > 0.35:
                         continue
                     peeks_above = any(
                         gbox[1] < fb[1] - 0.06 * max(1e-6, gbox[3] - gbox[1])
                         for fb in ref_boxes
                         if box_ioa(gbox, fb) > 0.50
                     )
-                    if (not peeks_above and max_ioa > 0.82) or max_iou > 0.52:
+                    if (not peeks_above and max_ioa > 0.80) or max_iou > 0.50:
                         continue
                     label = COCO_LIVESTOCK[int(r_tile.boxes.cls[i])]
                     conf = float(r_tile.boxes.conf[i])
@@ -280,7 +299,7 @@ def analyse_photo(img: np.ndarray):
         ov = 0.25
         xs = [(0, int(w * (0.5 + ov / 2))), (int(w * (0.5 - ov / 2)), w)]
         ys = [(0, int(h * (0.5 + ov / 2))), (int(h * (0.5 - ov / 2)), h)]
-        run_tiles([(x0, y0, x1, y1) for x0, x1 in xs for y0, y1 in ys], max(CONF, 0.20))
+        run_tiles([(x0, y0, x1, y1) for x0, x1 in xs for y0, y1 in ys], max(CONF, 0.24))
 
         # Horizon 3x zoom strip (y = 0%..55%) for dense herds with tiny distant animals
         if len(candidates) >= 5:
@@ -290,11 +309,11 @@ def analyse_photo(img: np.ndarray):
                 (int(w * 0.29), 0, int(w * 0.71), hy1),
                 (int(w * 0.58), 0, w, hy1),
             ]
-            run_tiles(horizon_rects, max(CONF, 0.16), max_rel_area=0.05)
+            run_tiles(horizon_rects, max(CONF, 0.28), max_rel_area=0.05, drop_bottom_seam=True)
 
     # 3. YOLO-World pass for non-COCO species (goat, camel) + fallback if coco_photo unavailable
     world = get_detector("primary")
-    r_w = world.predict(img, conf=max(CONF, 0.25), iou=0.55, imgsz=1024, agnostic_nms=True, max_det=300, verbose=False)[0]
+    r_w = world.predict(img, conf=max(CONF, 0.28), iou=0.55, imgsz=1024, agnostic_nms=True, max_det=300, verbose=False)[0]
     if r_w.boxes is not None:
         for i in range(len(r_w.boxes)):
             bbox = r_w.boxes.xyxy[i].tolist()
@@ -312,7 +331,7 @@ def analyse_photo(img: np.ndarray):
             candidates.append({"bbox": bbox, "class": label, "confidence": conf})
 
     merged = nms_merge(candidates, iou_thresh=0.55)
-    refine_species_with_embedding_gemma(img, merged)
+    merged = refine_species_with_embedding_gemma(img, merged)
     out = [
         {
             "bbox": d["bbox"],
