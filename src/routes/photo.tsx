@@ -34,6 +34,7 @@ import { formatSupabaseError, saveRecord } from "@/lib/records";
 import { PHOTO, normalizeResult, validatePhoto, type PastureResult } from "@/lib/pasture/schema";
 import { HttpInferenceClient, normalizeServiceUrl } from "@/lib/vision/client";
 import { detectPastureAnimalsInBrowser } from "@/lib/vision/browserDetector";
+import { detectPhotoWithYoloInBrowser } from "@/lib/vision/yoloBrowser";
 import { dedupDetections } from "@/lib/vision/postprocess";
 import { SPECIES_LABEL, SPECIES_LIST, STORAGE_KEYS, VISION } from "@/lib/vision/constants";
 import type { Detection, Species } from "@/lib/vision/types";
@@ -335,12 +336,11 @@ function PhotoCounting() {
         });
         dets = frame.detections;
       } else {
-        // High-performance in-browser Computer Vision directly from image pixels
-        dets = await detectPastureAnimalsInBrowser(file);
-
-        // If local CV didn't find clear high-contrast clusters, use smart sample detections
-        if (dets.length === 0) {
-          dets = simulateDetections();
+        // In-browser YOLO11n neural detection (2x2 tiled + dog/person veto), with classic CV fallback
+        try {
+          dets = await detectPhotoWithYoloInBrowser(file);
+        } catch {
+          dets = await detectPastureAnimalsInBrowser(file);
         }
       }
 

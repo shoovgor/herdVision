@@ -117,13 +117,22 @@ def load_embedding_gemma():
 
 det = {"primary": load_detector()}
 coco_photo = load_coco_photo_detector()
+coco_stream = {}
+STREAM_HEAVY = os.getenv("STREAM_HEAVY", "0") == "1"  # seg + Depth-Anything per video frame (off by default for high FPS)
 embed_model, embed_species_keys, embed_species_protos, embed_bg_protos, embed_neg_protos = load_embedding_gemma()
-seg = YOLO("yolo11n-seg.pt")
-cls = YOLO("yolo11n-cls.pt")
+seg = YOLO("yolo11n-seg.pt") if STREAM_HEAVY else None
+cls = YOLO("yolo11n-cls.pt") if STREAM_HEAVY else None
 obb = YOLO("yolo11n-obb.pt") if USE_OBB else None
 try:
-    from transformers import pipeline
-    depth = pipeline("depth-estimation", model="depth-anything/Depth-Anything-V2-Small-hf")
+    if STREAM_HEAVY:
+        from transformers import pipeline
+        depth = pipeline(
+            "depth-estimation",
+            model="depth-anything/Depth-Anything-V2-Small-hf",
+            device=0 if torch.cuda.is_available() else -1,
+        )
+    else:
+        depth = None
 except Exception as e:  # depth is optional; occlusion falls back to box geometry
     print("depth disabled:", e)
     depth = None
@@ -148,6 +157,23 @@ def get_detector(cam: str):
     if key not in det:
         det[key] = load_detector()
     return det[key]
+
+
+def get_stream_coco_detector(cam: str):
+    if coco_photo is None:
+        return None
+    key = "secondary" if cam == "secondary" else "primary"
+    if key not in coco_stream:
+        coco_stream[key] = load_coco_photo_detector()
+    return coco_stream[key]
+
+
+def reset_trackers():
+    """Clear ByteTrack state across all camera models so new sessions start from track #1."""
+    for pool in (det, coco_stream):
+        for m in pool.values():
+            if m is not None and getattr(m, "predictor", None) is not None:
+                m.predictor = None
 
 
 def load(upload: UploadFile) -> np.ndarray:
@@ -466,17 +492,31 @@ def analyse(cam: str, img: np.ndarray, is_photo: bool = False):
         return analyse_photo(img)
 
     h, w = img.shape[:2]
-    model = get_detector(cam)
-    r = model.track(img, persist=True, tracker="bytetrack.yaml", conf=CONF, iou=0.55, agnostic_nms=True, verbose=False)[0]
+    coco_m = get_stream_coco_detector(cam)
+    use_coco_stream = coco_m is not None
+    if use_coco_stream:
+        r = coco_m.track(
+            img,
+            persist=True,
+            tracker="bytetrack.yaml",
+            classes=list(COCO_LIVESTOCK.keys()),
+            conf=CONF,
+            iou=0.55,
+            imgsz=640,
+            verbose=False,
+        )[0]
+    else:
+        model = get_detector(cam)
+        r = model.track(img, persist=True, tracker="bytetrack.yaml", conf=CONF, iou=0.55, agnostic_nms=True, verbose=False)[0]
 
     boxes = r.boxes
     out = []
     if boxes is None or len(boxes) == 0:
         return out, w, h
 
-    # segmentation masks: match each tracked box to the best overlapping seg instance (optional in photo mode)
+    # segmentation masks: match each tracked box to the best overlapping seg instance (only when STREAM_HEAVY=1)
     masks, polys = [None] * len(boxes), [None] * len(boxes)
-    if not is_photo:
+    if seg is not None and not is_photo:
         s = seg(img, conf=CONF, verbose=False)[0]
         if s.masks is not None:
             sm = s.masks.data.cpu().numpy() > 0.5
@@ -489,7 +529,7 @@ def analyse(cam: str, img: np.ndarray, is_photo: bool = False):
                     masks[i] = sm[j]
                     polys[i] = s.masks.xy[j].tolist()
 
-    # depth: median depth inside each animal; larger value = nearer for Depth Anything
+    # depth: median depth inside each animal; falls back to fast foot-y geometry for high-FPS streaming
     near = np.zeros(len(boxes))
     if depth is not None and not is_photo:
         d = np.array(depth(Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)))["depth"].resize((w, h)), dtype=np.float32)
@@ -504,12 +544,18 @@ def analyse(cam: str, img: np.ndarray, is_photo: bool = False):
 
     for i in range(len(boxes)):
         x1, y1, x2, y2 = boxes.xyxy[i].tolist()
-        raw_label = CLASSES[int(boxes.cls[i])]
-        label = CANONICAL_MAP.get(raw_label, raw_label)
-        if label in NON_LIVESTOCK:  # herding dog / herder: never counted
-            continue
+        cls_idx = int(boxes.cls[i])
+        if use_coco_stream:
+            label = COCO_LIVESTOCK.get(cls_idx)
+            if not label:
+                continue
+        else:
+            raw_label = CLASSES[cls_idx]
+            label = CANONICAL_MAP.get(raw_label, raw_label)
+            if label in NON_LIVESTOCK:  # herding dog / herder: never counted
+                continue
         conf = float(boxes.conf[i])
-        if conf < CLS_CHECK_BELOW and not is_photo:  # second opinion from the classifier on the crop
+        if cls is not None and conf < CLS_CHECK_BELOW and not is_photo:
             crop = img[int(y1):int(y2), int(x1):int(x2)]
             if crop.size:
                 c = cls(crop, verbose=False)[0]
@@ -613,6 +659,13 @@ def health():
 def calibrate(calibration_json: str = Form(..., alias="calibration")):
     global calibration
     calibration = json.loads(calibration_json)
+    fusion.__init__()
+    return {"ok": True}
+
+
+@app.post("/reset")
+def reset_session():
+    reset_trackers()
     fusion.__init__()
     return {"ok": True}
 

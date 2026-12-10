@@ -42,14 +42,17 @@ export class VideoFileSource implements VideoSource {
   readonly kind = "video" as const;
   private url: string;
 
-  constructor(file: File) {
+  constructor(
+    file: File,
+    private loop = false,
+  ) {
     this.url = URL.createObjectURL(file);
   }
 
   async attach(video: HTMLVideoElement) {
     video.srcObject = null;
     video.src = this.url;
-    video.loop = true;
+    video.loop = this.loop;
     video.muted = true;
     await video.play().catch(() => {});
   }

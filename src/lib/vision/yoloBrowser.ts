@@ -1,0 +1,484 @@
+import { ByteTrackLite } from "./tracker";
+import { boxIoU, dedupDetections } from "./postprocess";
+import type { CameraRole, Detection, FrameResult, Species } from "./types";
+
+const MODEL_URL = "/models/yolo11n.onnx";
+const ORT_WASM_PATHS = "/ort/";
+
+/** Standard COCO-80 livestock class IDs mapped to HerdVision canonical Species. */
+const COCO_SPECIES: Record<number, Species> = {
+  17: "horse",
+  18: "sheep",
+  19: "cattle",
+};
+
+/** COCO-80 non-livestock classes used to veto herding dogs, cats, bears, and people. */
+const COCO_VETO_IDS = new Set<number>([0, 15, 16, 21]);
+
+/** Class order when a custom 5-species Mongolian YOLO ONNX model is dropped into /models/yolo11n.onnx. */
+const CUSTOM_5_SPECIES: Species[] = ["cattle", "sheep", "horse", "goat", "camel"];
+
+export interface VetoBox {
+  bbox: [number, number, number, number];
+  confidence: number;
+  classId: number;
+}
+
+export interface DecodedYoloResult {
+  livestock: Detection[];
+  vetoes: VetoBox[];
+}
+
+export function boxIoA(
+  inner: [number, number, number, number],
+  outer: [number, number, number, number],
+): number {
+  const ix = Math.max(0, Math.min(inner[2], outer[2]) - Math.max(inner[0], outer[0]));
+  const iy = Math.max(0, Math.min(inner[3], outer[3]) - Math.max(inner[1], outer[1]));
+  const areaIn = Math.max(1e-6, (inner[2] - inner[0]) * (inner[3] - inner[1]));
+  return (ix * iy) / areaIn;
+}
+
+/**
+ * Drops livestock candidates that actually correspond to a herding dog or person,
+ * while preserving a horse when a rider sits on top of it (low whole-box IoU).
+ */
+export function vetoNonLivestock(candidates: Detection[], vetoes: VetoBox[]): Detection[] {
+  if (vetoes.length === 0) return candidates;
+  return candidates.filter((cand) => {
+    for (const v of vetoes) {
+      const sameObject =
+        boxIoU(cand.bbox, v.bbox) >= 0.5 ||
+        (boxIoA(cand.bbox, v.bbox) >= 0.8 && boxIoA(v.bbox, cand.bbox) >= 0.6);
+      if (sameObject && v.confidence >= cand.confidence - 0.1) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export interface LetterboxTransform {
+  inW: number;
+  inH: number;
+  scale: number;
+  padX: number;
+  padY: number;
+  srcW: number;
+  srcH: number;
+}
+
+export function computeLetterbox(
+  srcW: number,
+  srcH: number,
+  inW: number,
+  inH: number,
+): LetterboxTransform {
+  const scale = Math.min(inW / Math.max(1, srcW), inH / Math.max(1, srcH));
+  const newW = Math.round(srcW * scale);
+  const newH = Math.round(srcH * scale);
+  const padX = (inW - newW) * 0.5;
+  const padY = (inH - newH) * 0.5;
+  return { inW, inH, scale, padX, padY, srcW, srcH };
+}
+
+/**
+ * Decodes Ultralytics YOLO11 ONNX output tensor `[1, 4 + numClasses, numAnchors]`
+ * into normalized `[0..1]` livestock detections and non-livestock veto boxes.
+ */
+export function decodeYoloOutput(
+  data: Float32Array,
+  dims: readonly number[],
+  lb: LetterboxTransform,
+  minConf = 0.22,
+): DecodedYoloResult {
+  const channels = dims[1] ?? 0;
+  const anchors = dims[2] ?? 0;
+  const numClasses = channels - 4;
+  if (numClasses <= 0 || anchors <= 0) {
+    return { livestock: [], vetoes: [] };
+  }
+
+  const isCustom5 = numClasses === 5;
+  const relevantClasses: number[] = isCustom5
+    ? [0, 1, 2, 3, 4]
+    : [0, 15, 16, 17, 18, 19, 21].filter((c) => c < numClasses);
+
+  const rawLivestock: Detection[] = [];
+  const rawVetoes: VetoBox[] = [];
+  const invSrcW = 1 / Math.max(1, lb.srcW);
+  const invSrcH = 1 / Math.max(1, lb.srcH);
+  const invScale = 1 / lb.scale;
+
+  for (let a = 0; a < anchors; a++) {
+    let bestCls = -1;
+    let bestConf = minConf;
+
+    for (let k = 0; k < relevantClasses.length; k++) {
+      const cls = relevantClasses[k]!;
+      const score = data[(4 + cls) * anchors + a] ?? 0;
+      if (score >= bestConf) {
+        bestConf = score;
+        bestCls = cls;
+      }
+    }
+    if (bestCls < 0) continue;
+
+    const cx = data[a] ?? 0;
+    const cy = data[anchors + a] ?? 0;
+    const bw = data[2 * anchors + a] ?? 0;
+    const bh = data[3 * anchors + a] ?? 0;
+    if (bw <= 2 || bh <= 2) continue;
+
+    // Un-letterbox back to source pixel coordinates, then normalize to 0..1
+    const x1 = Math.max(0, Math.min(1, ((cx - bw * 0.5 - lb.padX) * invScale) * invSrcW));
+    const y1 = Math.max(0, Math.min(1, ((cy - bh * 0.5 - lb.padY) * invScale) * invSrcH));
+    const x2 = Math.max(0, Math.min(1, ((cx + bw * 0.5 - lb.padX) * invScale) * invSrcW));
+    const y2 = Math.max(0, Math.min(1, ((cy + bh * 0.5 - lb.padY) * invScale) * invSrcH));
+    if (x2 - x1 < 0.005 || y2 - y1 < 0.005) continue;
+
+    const bbox: [number, number, number, number] = [x1, y1, x2, y2];
+
+    if (!isCustom5 && COCO_VETO_IDS.has(bestCls)) {
+      if (bestConf >= 0.3) {
+        rawVetoes.push({ bbox, confidence: bestConf, classId: bestCls });
+      }
+      continue;
+    }
+
+    const species: Species | undefined = isCustom5
+      ? CUSTOM_5_SPECIES[bestCls]
+      : COCO_SPECIES[bestCls];
+    if (!species) continue;
+
+    rawLivestock.push({
+      bbox,
+      species,
+      confidence: bestConf,
+      trackId: null,
+    });
+  }
+
+  // NMS on vetoes too so we keep only clean non-livestock boxes
+  rawVetoes.sort((a, b) => b.confidence - a.confidence);
+  const keptVetoes: VetoBox[] = [];
+  for (const v of rawVetoes) {
+    if (!keptVetoes.some((k) => boxIoU(v.bbox, k.bbox) > 0.55)) {
+      keptVetoes.push(v);
+    }
+  }
+
+  const filtered = vetoNonLivestock(dedupDetections(rawLivestock, 0.52), keptVetoes);
+  return { livestock: filtered, vetoes: keptVetoes };
+}
+
+type OrtModule = typeof import("onnxruntime-web");
+type OrtSession = import("onnxruntime-web").InferenceSession;
+
+interface LoadedRuntime {
+  ort: OrtModule;
+  session: OrtSession;
+  provider: "webgpu" | "wasm";
+  inputName: string;
+  outputName: string;
+  inW: number;
+  inH: number;
+  tensorBuf: Float32Array;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+}
+
+let runtimePromise: Promise<LoadedRuntime> | null = null;
+let activeBackend: "webgpu" | "wasm" | null = null;
+
+export function getBrowserYoloBackend(): "webgpu" | "wasm" | null {
+  return activeBackend;
+}
+
+async function loadRuntime(): Promise<LoadedRuntime> {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    throw new Error("browser-only");
+  }
+  if (runtimePromise) return runtimePromise;
+
+  runtimePromise = (async () => {
+    const ort = await import("onnxruntime-web");
+    ort.env.wasm.wasmPaths = ORT_WASM_PATHS;
+    // Keep numThreads=1 unless page is crossOriginIsolated so browsers without COOP/COEP never throw SharedArrayBuffer errors
+    ort.env.wasm.numThreads =
+      typeof self !== "undefined" && self.crossOriginIsolated
+        ? Math.min(4, navigator.hardwareConcurrency || 2)
+        : 1;
+    ort.env.wasm.simd = true;
+
+    let session: OrtSession | null = null;
+    let provider: "webgpu" | "wasm" = "wasm";
+
+    const hasWebGpu = typeof navigator !== "undefined" && "gpu" in navigator;
+    if (hasWebGpu) {
+      try {
+        session = await ort.InferenceSession.create(MODEL_URL, {
+          executionProviders: ["webgpu"],
+          graphOptimizationLevel: "all",
+        });
+        provider = "webgpu";
+      } catch {
+        session = null;
+      }
+    }
+
+    if (!session) {
+      session = await ort.InferenceSession.create(MODEL_URL, {
+        executionProviders: ["wasm"],
+        graphOptimizationLevel: "all",
+      });
+      provider = "wasm";
+    }
+
+    const inputName = session.inputNames[0] ?? "images";
+    const outputName = session.outputNames[0] ?? "output0";
+    const meta = session.inputMetadata[0] as { shape?: readonly (number | string)[] } | undefined;
+    const rawH = meta?.shape?.[2];
+    const rawW = meta?.shape?.[3];
+    const inH = typeof rawH === "number" && rawH > 0 ? rawH : 480;
+    const inW = typeof rawW === "number" && rawW > 0 ? rawW : 640;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = inW;
+    canvas.height = inH;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) throw new Error("canvas-2d-unavailable");
+
+    activeBackend = provider;
+    return {
+      ort,
+      session,
+      provider,
+      inputName,
+      outputName,
+      inW,
+      inH,
+      tensorBuf: new Float32Array(3 * inH * inW),
+      canvas,
+      ctx,
+    };
+  })().catch((err) => {
+    runtimePromise = null;
+    throw err;
+  });
+
+  return runtimePromise;
+}
+
+/** Pre-warm the ONNX model in the background so the first click starts immediately. */
+export async function warmupBrowserYolo(): Promise<{ ok: boolean; provider?: "webgpu" | "wasm" }> {
+  try {
+    const rt = await loadRuntime();
+    return { ok: true, provider: rt.provider };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function runSingleCrop(
+  rt: LoadedRuntime,
+  source: CanvasImageSource,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+  minConf: number,
+): Promise<DecodedYoloResult> {
+  const { ort, session, inputName, outputName, inW, inH, tensorBuf, ctx } = rt;
+  const lb = computeLetterbox(sw, sh, inW, inH);
+  const drawW = Math.round(sw * lb.scale);
+  const drawH = Math.round(sh * lb.scale);
+  const dx = Math.round(lb.padX);
+  const dy = Math.round(lb.padY);
+
+  // Standard YOLO grey padding (114, 114, 114)
+  ctx.fillStyle = "rgb(114,114,114)";
+  ctx.fillRect(0, 0, inW, inH);
+  ctx.drawImage(source, sx, sy, sw, sh, dx, dy, drawW, drawH);
+
+  const rgba = ctx.getImageData(0, 0, inW, inH).data;
+  const planeSize = inW * inH;
+  const inv255 = 1 / 255;
+
+  for (let p = 0, i = 0; p < planeSize; p++, i += 4) {
+    tensorBuf[p] = (rgba[i] ?? 0) * inv255;
+    tensorBuf[planeSize + p] = (rgba[i + 1] ?? 0) * inv255;
+    tensorBuf[2 * planeSize + p] = (rgba[i + 2] ?? 0) * inv255;
+  }
+
+  const inputTensor = new ort.Tensor("float32", tensorBuf, [1, 3, inH, inW]);
+  const outputs = await session.run({ [inputName]: inputTensor });
+  const out = outputs[outputName];
+  if (!out) return { livestock: [], vetoes: [] };
+
+  const outData = out.data as Float32Array;
+  return decodeYoloOutput(outData, out.dims, lb, minConf);
+}
+
+/**
+ * Real-time in-browser YOLO11n + ByteTrackLite client for camera and video streams.
+ * Zero network round-trips; reads frames directly from `<video>` or `<canvas>`.
+ */
+export class BrowserYoloStreamDetector {
+  private trackers: Record<CameraRole, ByteTrackLite> = {
+    primary: new ByteTrackLite({ highThresh: 0.28, lowThresh: 0.16 }),
+    secondary: new ByteTrackLite({ highThresh: 0.28, lowThresh: 0.16 }),
+  };
+  private busy = false;
+
+  reset() {
+    this.trackers.primary.reset();
+    this.trackers.secondary.reset();
+  }
+
+  async detectFromElement(
+    camera: CameraRole,
+    el: HTMLVideoElement | HTMLCanvasElement | null,
+    timestamp: number,
+  ): Promise<FrameResult> {
+    if (!el) throw new Error("no-frame");
+    const srcW = el instanceof HTMLVideoElement ? el.videoWidth : el.width;
+    const srcH = el instanceof HTMLVideoElement ? el.videoHeight : el.height;
+    if (!srcW || !srcH) throw new Error("no-frame");
+
+    if (this.busy) {
+      throw new Error("busy");
+    }
+    this.busy = true;
+    const started = performance.now();
+    try {
+      const rt = await loadRuntime();
+      const decoded = await runSingleCrop(rt, el, 0, 0, srcW, srcH, 0.18);
+      const tracked = this.trackers[camera].update(decoded.livestock, timestamp);
+      return {
+        camera,
+        timestamp,
+        detections: tracked,
+        latencyMs: performance.now() - started,
+      };
+    } finally {
+      this.busy = false;
+    }
+  }
+}
+
+function loadHtmlImage(source: File | Blob | string | HTMLImageElement): Promise<HTMLImageElement> {
+  if (typeof HTMLImageElement !== "undefined" && source instanceof HTMLImageElement) {
+    if (source.complete && source.naturalWidth > 0) return Promise.resolve(source);
+  }
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    let objectUrl: string | null = null;
+    img.onload = () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      resolve(img);
+    };
+    img.onerror = (e) => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      reject(e);
+    };
+    if (typeof source === "string") {
+      img.src = source;
+    } else if (source instanceof Blob) {
+      objectUrl = URL.createObjectURL(source);
+      img.src = objectUrl;
+    }
+  });
+}
+
+/**
+ * High-recall offline photo counting using YOLO11n in the browser:
+ * Runs 1 full-frame pass + 2x2 overlapping tiles with seam-aware IoA merge and dog/person veto.
+ */
+export async function detectPhotoWithYoloInBrowser(
+  source: File | Blob | string | HTMLImageElement,
+): Promise<Detection[]> {
+  const img = await loadHtmlImage(source);
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  if (!w || !h) return [];
+
+  const rt = await loadRuntime();
+  const full = await runSingleCrop(rt, img, 0, 0, w, h, 0.22);
+  const candidates: Detection[] = [...full.livestock];
+  const vetoes: VetoBox[] = [...full.vetoes];
+  const refBoxes = candidates.map((c) => c.bbox);
+
+  // 2x2 overlapping tiles (25% overlap) so distant small sheep/goats resolve sharply offline too
+  const ov = 0.25;
+  const xs: [number, number][] = [
+    [0, Math.round(w * (0.5 + ov * 0.5))],
+    [Math.round(w * (0.5 - ov * 0.5)), w],
+  ];
+  const ys: [number, number][] = [
+    [0, Math.round(h * (0.5 + ov * 0.5))],
+    [Math.round(h * (0.5 - ov * 0.5)), h],
+  ];
+  const seamMargin = 0.03;
+
+  for (const [x0, x1] of xs) {
+    for (const [y0, y1] of ys) {
+      const tw = x1 - x0;
+      const th = y1 - y0;
+      if (tw < 64 || th < 64) continue;
+      const tileRes = await runSingleCrop(rt, img, x0, y0, tw, th, 0.28);
+
+      for (const v of tileRes.vetoes) {
+        vetoes.push({
+          ...v,
+          bbox: [
+            (x0 + v.bbox[0] * tw) / w,
+            (y0 + v.bbox[1] * th) / h,
+            (x0 + v.bbox[2] * tw) / w,
+            (y0 + v.bbox[3] * th) / h,
+          ],
+        });
+      }
+
+      for (const d of tileRes.livestock) {
+        const touchesSeam =
+          (x0 > 0 && d.bbox[0] < seamMargin) ||
+          (x1 < w && d.bbox[2] > 1 - seamMargin) ||
+          (y0 > 0 && d.bbox[1] < seamMargin) ||
+          (y1 < h && d.bbox[3] > 1 - seamMargin);
+
+        const gbox: [number, number, number, number] = [
+          (x0 + d.bbox[0] * tw) / w,
+          (y0 + d.bbox[1] * th) / h,
+          (x0 + d.bbox[2] * tw) / w,
+          (y0 + d.bbox[3] * th) / h,
+        ];
+
+        let maxIoa = 0;
+        let maxIou = 0;
+        let peeksAbove = false;
+        const gh = Math.max(1e-6, gbox[3] - gbox[1]);
+        for (const fb of refBoxes) {
+          const ioa = boxIoA(gbox, fb);
+          const iou = boxIoU(gbox, fb);
+          if (ioa > maxIoa) maxIoa = ioa;
+          if (iou > maxIou) maxIou = iou;
+          if (ioa > 0.5 && gbox[1] < fb[1] - 0.06 * gh) {
+            peeksAbove = true;
+          }
+        }
+        if (touchesSeam && maxIoa > 0.35) continue;
+        if ((!peeksAbove && maxIoa > 0.8) || maxIou > 0.5) continue;
+
+        candidates.push({ ...d, bbox: gbox });
+      }
+    }
+  }
+
+  const merged = dedupDetections(vetoNonLivestock(candidates, vetoes), 0.54);
+  return merged.map((d, idx) => ({
+    ...d,
+    trackId: idx + 1,
+  }));
+}

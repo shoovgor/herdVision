@@ -5,6 +5,7 @@ import type { Detection } from "@/lib/vision/types";
 
 export interface CameraFeedHandle {
   capture(): Promise<Blob | null>;
+  video(): HTMLVideoElement | null;
 }
 
 interface Props {
@@ -44,6 +45,7 @@ export const CameraFeed = forwardRef<CameraFeedHandle, Props>(function CameraFee
       c.getContext("2d")!.drawImage(v, 0, 0, c.width, c.height);
       return new Promise((r) => c.toBlob(r, "image/jpeg", VISION.JPEG_QUALITY));
     },
+    video: () => videoRef.current,
   }));
 
   return (
@@ -66,7 +68,7 @@ export const CameraFeed = forwardRef<CameraFeedHandle, Props>(function CameraFee
         return (
           <div
             key={d.trackId ?? `n${i}`}
-            className={`absolute rounded-md border-2 border-accent transition-all duration-200 ease-linear ${d.occluded ? "border-dashed" : ""}`}
+            className={`absolute rounded-md border-2 border-accent transition-all duration-150 ease-linear ${d.occluded ? "border-dashed" : ""}`}
             style={{ left: `${x1 * 100}%`, top: `${y1 * 100}%`, width: `${(x2 - x1) * 100}%`, height: `${(y2 - y1) * 100}%` }}
           >
             <span className="absolute -top-6 left-0 whitespace-nowrap rounded bg-accent px-1.5 py-0.5 text-[11px] font-semibold text-accent-foreground">

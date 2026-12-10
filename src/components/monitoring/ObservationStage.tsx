@@ -1,13 +1,15 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
-import { CameraOff, FlaskConical, SwitchCamera } from "lucide-react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { CameraOff, Check, FlaskConical, SwitchCamera } from "lucide-react";
 import { SPECIES_LABEL } from "@/lib/vision/constants";
+import { gateMidpoint, gateNormal, type GateCrossingEvent, type GateLine } from "@/lib/vision/gateCounter";
 import { captureFrame, type VideoSource } from "@/lib/vision/sources";
 import type { SimulatedWorld } from "@/lib/vision/client";
-import type { CameraRole, Detection } from "@/lib/vision/types";
+import type { CameraRole, Detection, Species } from "@/lib/vision/types";
 
 export interface ObservationStageHandle {
   capture(): Promise<Blob | null>;
   video(): HTMLVideoElement | null;
+  frameElement(): HTMLVideoElement | HTMLCanvasElement | null;
 }
 
 interface Props {
@@ -20,20 +22,59 @@ interface Props {
   demoWorld?: SimulatedWorld | null;
   demoCamera?: CameraRole;
   onFlipCamera?: (() => void) | undefined;
+  /** Interactive virtual gate line (normalized 0..1). When set, renders draggable handles and crossing pulses. */
+  gate?: GateLine | null | undefined;
+  onGateChange?: ((next: GateLine) => void) | undefined;
+  recentCrossings?: GateCrossingEvent[] | undefined;
+  countedTrackIds?: ReadonlySet<number> | undefined;
+  mergeBogMal?: boolean | undefined;
+}
+
+function stageSpeciesLabel(species: Species, mergeBog: boolean): string {
+  if (mergeBog && (species === "sheep" || species === "goat")) {
+    return "Бог мал";
+  }
+  return SPECIES_LABEL[species];
 }
 
 export const ObservationStage = forwardRef<ObservationStageHandle, Props>(function ObservationStage(
-  { title, source, detections, connected, demoWorld, demoCamera = "primary", onFlipCamera },
+  {
+    title,
+    source,
+    detections,
+    connected,
+    demoWorld,
+    demoCamera = "primary",
+    onFlipCamera,
+    gate,
+    onGateChange,
+    recentCrossings = [],
+    countedTrackIds,
+    mergeBogMal = false,
+  },
   ref,
 ) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [videoAspect, setVideoAspect] = useState<number | null>(null);
+  const [draggingHandle, setDraggingHandle] = useState<"a" | "b" | null>(null);
 
   useEffect(() => {
     const v = videoRef.current;
+    setVideoAspect(null);
     if (!source || !v) return;
-    source.attach(v).catch(() => {});
+    const updateAspect = () => {
+      if (v.videoWidth > 0 && v.videoHeight > 0) {
+        setVideoAspect(v.videoWidth / v.videoHeight);
+      }
+    };
+    v.addEventListener("loadedmetadata", updateAspect);
+    v.addEventListener("resize", updateAspect);
+    source.attach(v).then(updateAspect).catch(() => {});
     return () => {
+      v.removeEventListener("loadedmetadata", updateAspect);
+      v.removeEventListener("resize", updateAspect);
       source.detach();
       v.srcObject = null;
       v.removeAttribute("src");
@@ -71,14 +112,67 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
       return captureFrame(videoRef.current);
     },
     video: () => videoRef.current,
+    frameElement: () => (demoWorld ? canvasRef.current : videoRef.current),
   }));
 
+  const handlePointerMove = (which: "a" | "b", e: React.PointerEvent<HTMLButtonElement>) => {
+    if (draggingHandle !== which || !gate || !onGateChange || !containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = Math.max(0.03, Math.min(0.97, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0.04, Math.min(0.96, (e.clientY - rect.top) / rect.height));
+    const other = which === "a" ? gate.b : gate.a;
+    if (Math.hypot(nx - other[0], ny - other[1]) < 0.12) return;
+    onGateChange(which === "a" ? { a: [nx, ny], b: gate.b } : { a: gate.a, b: [nx, ny] });
+  };
+
+  const nowMs = Date.now();
+  const hasRecentFlash = recentCrossings.some((ev) => ev.direction === 1 && nowMs - ev.timestamp < 420);
+
+  // Compute gate arrow geometry in percentage / 0..1000 SVG space so arrowheads stay crisp and proportional
+  const gateGeom = gate
+    ? (() => {
+        const [mx, my] = gateMidpoint(gate);
+        const [nx, ny] = gateNormal(gate);
+        const tipX = mx + nx * 0.075;
+        const tipY = my + ny * 0.075;
+        const wingBackX = mx + nx * 0.042;
+        const wingBackY = my + ny * 0.042;
+        const perpX = -ny * 0.022;
+        const perpY = nx * 0.022;
+        return {
+          mx,
+          my,
+          tipX,
+          tipY,
+          leftX: wingBackX + perpX,
+          leftY: wingBackY + perpY,
+          rightX: wingBackX - perpX,
+          rightY: wingBackY - perpY,
+        };
+      })()
+    : null;
+
+  const useNaturalAspect = !demoWorld && source && videoAspect && videoAspect > 0.25 && videoAspect < 4;
+
   return (
-    <div className="relative aspect-video overflow-hidden rounded-2xl bg-forest text-stage-foreground shadow-soft">
+    <div
+      ref={containerRef}
+      className={`relative mx-auto w-full overflow-hidden rounded-2xl bg-forest text-stage-foreground shadow-soft ${
+        useNaturalAspect ? "max-h-[72vh]" : "aspect-video"
+      }`}
+      style={useNaturalAspect ? { aspectRatio: String(videoAspect) } : undefined}
+    >
       {demoWorld ? (
         <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
       ) : source ? (
-        <video ref={videoRef} autoPlay muted playsInline className="absolute inset-0 h-full w-full object-cover" />
+        <video
+          ref={videoRef}
+          autoPlay
+          muted
+          playsInline
+          className={`absolute inset-0 h-full w-full ${useNaturalAspect ? "object-fill" : "object-cover"}`}
+        />
       ) : (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 opacity-60">
           <CameraOff className="h-8 w-8" />
@@ -86,33 +180,157 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
         </div>
       )}
 
+      {/* Masks + Virtual Gate Line SVG */}
       <svg className="pointer-events-none absolute inset-0 h-full w-full" viewBox="0 0 1 1" preserveAspectRatio="none">
-        {detections.filter((d) => d.mask?.length).map((d, i) => (
-          <polygon key={`m${d.trackId ?? i}`} points={d.mask!.map(([x, y]) => `${x},${y}`).join(" ")} className="fill-accent/25 stroke-accent" strokeWidth={0.003} />
-        ))}
+        {detections
+          .filter((d) => d.mask?.length)
+          .map((d, i) => (
+            <polygon
+              key={`m${d.trackId ?? i}`}
+              points={d.mask!.map(([x, y]) => `${x},${y}`).join(" ")}
+              className="fill-accent/25 stroke-accent"
+              strokeWidth={0.003}
+            />
+          ))}
+
+        {gate && gateGeom && (
+          <g>
+            {/* Dark backdrop stroke for contrast on snow/white wool */}
+            <line
+              x1={gate.a[0]}
+              y1={gate.a[1]}
+              x2={gate.b[0]}
+              y2={gate.b[1]}
+              stroke="rgba(0,0,0,0.55)"
+              strokeWidth={hasRecentFlash ? 0.014 : 0.009}
+              strokeLinecap="round"
+            />
+            {/* Main glowing gate line */}
+            <line
+              x1={gate.a[0]}
+              y1={gate.a[1]}
+              x2={gate.b[0]}
+              y2={gate.b[1]}
+              stroke={hasRecentFlash ? "#34d399" : "#fbbf24"}
+              strokeWidth={hasRecentFlash ? 0.008 : 0.005}
+              strokeDasharray="0.022 0.014"
+              strokeLinecap="round"
+            />
+            {/* Direction arrow shaft & head */}
+            <line
+              x1={gateGeom.mx}
+              y1={gateGeom.my}
+              x2={gateGeom.tipX}
+              y2={gateGeom.tipY}
+              stroke="rgba(0,0,0,0.55)"
+              strokeWidth={0.009}
+              strokeLinecap="round"
+            />
+            <line
+              x1={gateGeom.mx}
+              y1={gateGeom.my}
+              x2={gateGeom.tipX}
+              y2={gateGeom.tipY}
+              stroke={hasRecentFlash ? "#34d399" : "#fbbf24"}
+              strokeWidth={0.005}
+              strokeLinecap="round"
+            />
+            <polygon
+              points={`${gateGeom.tipX},${gateGeom.tipY} ${gateGeom.leftX},${gateGeom.leftY} ${gateGeom.rightX},${gateGeom.rightY}`}
+              fill={hasRecentFlash ? "#34d399" : "#fbbf24"}
+              stroke="rgba(0,0,0,0.45)"
+              strokeWidth={0.002}
+            />
+          </g>
+        )}
       </svg>
+
+      {/* Bounding boxes */}
       {detections.map((d, i) => {
         const [x1, y1, x2, y2] = d.bbox;
+        const isCounted = d.trackId != null && (countedTrackIds?.has(d.trackId) ?? false);
         return (
           <div
             key={d.trackId ?? `n${i}`}
-            className={`absolute rounded-md border-2 border-accent transition-all duration-200 ease-linear ${d.occluded ? "border-dashed" : ""}`}
-            style={{ left: `${x1 * 100}%`, top: `${y1 * 100}%`, width: `${(x2 - x1) * 100}%`, height: `${(y2 - y1) * 100}%` }}
+            className={`pointer-events-none absolute rounded-md border-2 transition-all duration-100 ease-linear ${
+              isCounted ? "border-emerald-400 bg-emerald-400/10" : "border-accent"
+            } ${d.occluded ? "border-dashed opacity-80" : ""}`}
+            style={{
+              left: `${x1 * 100}%`,
+              top: `${y1 * 100}%`,
+              width: `${(x2 - x1) * 100}%`,
+              height: `${(y2 - y1) * 100}%`,
+            }}
           >
-            <span className="absolute -top-6 left-0 whitespace-nowrap rounded bg-accent px-1.5 py-0.5 text-[11px] font-semibold text-accent-foreground">
-              #{d.globalId ?? d.trackId ?? "?"} {SPECIES_LABEL[d.species]} · {Math.round(d.confidence * 100)}%{d.occluded ? " · далдлагдсан" : ""}
+            <span
+              className={`absolute -top-6 left-0 inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-semibold shadow-sm ${
+                isCounted ? "bg-emerald-500 text-white" : "bg-accent text-accent-foreground"
+              }`}
+            >
+              {isCounted && <Check className="h-3 w-3 stroke-[3]" />}
+              #{d.globalId ?? d.trackId ?? "?"} {stageSpeciesLabel(d.species, mergeBogMal)} ·{" "}
+              {Math.round(d.confidence * 100)}%{d.occluded ? " · далд" : ""}
             </span>
           </div>
         );
       })}
 
-      <div className="absolute left-3 top-3 flex items-center gap-2 rounded-full bg-stage/70 px-3 py-1 text-xs font-medium">
+      {/* Floating +1/-1 crossing pulse badges */}
+      {recentCrossings.map((ev) => (
+        <div
+          key={ev.id}
+          className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 animate-bounce rounded-full px-2.5 py-1 text-xs font-bold shadow-md ${
+            ev.direction === 1 ? "bg-emerald-500 text-white" : "bg-amber-500 text-slate-950"
+          }`}
+          style={{ left: `${ev.point[0] * 100}%`, top: `${ev.point[1] * 100}%` }}
+        >
+          {ev.direction === 1 ? "+1" : "−1"} {stageSpeciesLabel(ev.species, mergeBogMal)}
+        </div>
+      ))}
+
+      {/* Draggable Gate Line Endpoints A & B */}
+      {gate && onGateChange && (
+        <>
+          {(["a", "b"] as const).map((which) => {
+            const pt = gate[which];
+            return (
+              <button
+                key={which}
+                type="button"
+                aria-label={which === "a" ? "Шугамын эхлэл цэг" : "Шугамын төгсгөл цэг"}
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setDraggingHandle(which);
+                }}
+                onPointerMove={(e) => handlePointerMove(which, e)}
+                onPointerUp={(e) => {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  setDraggingHandle(null);
+                }}
+                onPointerCancel={() => setDraggingHandle(null)}
+                className=" absolute z-20 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 cursor-grab touch-none items-center justify-center rounded-full active:cursor-grabbing"
+                style={{ left: `${pt[0] * 100}%`, top: `${pt[1] * 100}%` }}
+              >
+                <span
+                  className={`h-4 w-4 rounded-full border-2 border-slate-950 shadow-md transition-transform ${
+                    draggingHandle === which ? "scale-125 bg-emerald-400" : "bg-amber-400"
+                  }`}
+                />
+              </button>
+            );
+          })}
+        </>
+      )}
+
+      <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2 rounded-full bg-stage/75 px-3 py-1 text-xs font-medium backdrop-blur-xs">
         <span className={`h-2 w-2 rounded-full ${connected ? "bg-success animate-pulse" : "bg-muted-foreground"}`} />
         {title}
       </div>
 
       {demoWorld && (
-        <div className="absolute right-3 top-3 flex items-center gap-1.5 rounded-full bg-warning/90 px-3 py-1 text-xs font-semibold text-accent-foreground">
+        <div className="pointer-events-none absolute right-3 top-3 flex items-center gap-1.5 rounded-full bg-warning/90 px-3 py-1 text-xs font-semibold text-accent-foreground">
           <FlaskConical className="h-3.5 w-3.5" /> Туршилтын мэдээлэл
         </div>
       )}
@@ -122,7 +340,7 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
           type="button"
           onClick={onFlipCamera}
           aria-label="Камер солих"
-          className="absolute bottom-3 right-3 flex h-11 w-11 items-center justify-center rounded-full bg-stage/70 transition-colors hover:bg-stage"
+          className="absolute bottom-3 right-3 z-20 flex h-11 w-11 items-center justify-center rounded-full bg-stage/75 transition-colors hover:bg-stage"
         >
           <SwitchCamera className="h-5 w-5" />
         </button>

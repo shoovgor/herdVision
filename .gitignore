@@ -30,6 +30,9 @@ dist-ssr
 __pycache__/
 *.pyc
 
+# Generated ONNX Runtime WASM assets (copied from node_modules via scripts/prepare-ort.mjs)
+public/ort/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

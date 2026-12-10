@@ -4,10 +4,10 @@ export const VISION = {
   /** Frames a track must be seen before it counts as a unique animal (filters flicker). */
   MIN_TRACK_HITS: 3,
   /** Detections below this confidence are drawn but never counted. */
-  MIN_CONFIDENCE: 0.45,
+  MIN_CONFIDENCE: 0.28,
   /** Average confidence under this marks the session as uncertain. */
-  UNCERTAIN_CONFIDENCE: 0.6,
-  FRAME_INTERVAL_MS: 250,
+  UNCERTAIN_CONFIDENCE: 0.45,
+  FRAME_INTERVAL_MS: 80,
   JPEG_QUALITY: 0.7,
   CAPTURE_WIDTH: 640,
   REQUEST_TIMEOUT_MS: 15000,

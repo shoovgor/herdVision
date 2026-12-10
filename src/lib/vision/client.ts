@@ -18,7 +18,7 @@ export function normalizeServiceUrl(raw: string): string {
     const isLocal = /^(localhost|127\.0\.0\.1)(:|\/|$)/i.test(u);
     u = `${isLocal ? "http" : "https"}://${u}`;
   }
-  return u.replace(/\/+(health|detect|detect_pair)?\/?$/i, "").replace(/\/+$/, "");
+  return u.replace(/\/+(health|detect|detect_pair|reset)?\/?$/i, "").replace(/\/+$/, "");
 }
 
 function isMixedContentUrl(url: string): boolean {
@@ -102,6 +102,21 @@ export class HttpInferenceClient implements InferenceClient {
         };
       }
       return { ok: false, message: msg };
+    }
+  }
+
+  /** Reset ByteTrack and multi-camera fusion state on the Colab service when starting a new count. */
+  async resetSession(): Promise<void> {
+    if (!this.baseUrl || isMixedContentUrl(this.baseUrl)) return;
+    try {
+      await fetch(this.url("/reset"), {
+        method: "POST",
+        mode: "cors",
+        headers: this.headers(),
+        signal: AbortSignal.timeout(4000),
+      });
+    } catch {
+      // Ignore if running against an older service without /reset
     }
   }
 
