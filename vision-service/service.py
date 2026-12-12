@@ -499,15 +499,25 @@ def analyse(cam: str, img: np.ndarray, is_photo: bool = False):
             img,
             persist=True,
             tracker="bytetrack.yaml",
-            classes=list(COCO_LIVESTOCK.keys()),
-            conf=CONF,
+            classes=list(COCO_LIVESTOCK.keys()) + list(COCO_VETO.keys()),
+            conf=min(CONF, 0.22),
             iou=0.55,
-            imgsz=640,
+            imgsz=1280,
+            max_det=300,
             verbose=False,
         )[0]
     else:
         model = get_detector(cam)
-        r = model.track(img, persist=True, tracker="bytetrack.yaml", conf=CONF, iou=0.55, agnostic_nms=True, verbose=False)[0]
+        r = model.track(
+            img,
+            persist=True,
+            tracker="bytetrack.yaml",
+            conf=min(CONF, 0.22),
+            iou=0.55,
+            imgsz=1024,
+            agnostic_nms=True,
+            verbose=False,
+        )[0]
 
     boxes = r.boxes
     out = []
@@ -542,8 +552,20 @@ def analyse(cam: str, img: np.ndarray, is_photo: bool = False):
     order = np.argsort(-near)
     rank = np.empty(len(boxes), int); rank[order] = np.arange(len(boxes))
 
+    stream_vetoes = []
+    if use_coco_stream:
+        for k in range(len(boxes)):
+            cid = int(boxes.cls[k])
+            cscore = float(boxes.conf[k])
+            if cid in COCO_VETO and cscore >= 0.35:
+                stream_vetoes.append({"bbox": boxes.xyxy[k].tolist(), "class": COCO_VETO[cid], "confidence": cscore})
+
     for i in range(len(boxes)):
         x1, y1, x2, y2 = boxes.xyxy[i].tolist()
+        bw, bh = max(1.0, x2 - x1), max(1.0, y2 - y1)
+        # Drop flat horizontal multi-animal row artifacts on distant panoramic shots
+        if (bh / max(1, h)) < 0.05 and (bw / bh) > 4.2:
+            continue
         cls_idx = int(boxes.cls[i])
         if use_coco_stream:
             label = COCO_LIVESTOCK.get(cls_idx)
@@ -555,6 +577,8 @@ def analyse(cam: str, img: np.ndarray, is_photo: bool = False):
             if label in NON_LIVESTOCK:  # herding dog / herder: never counted
                 continue
         conf = float(boxes.conf[i])
+        if stream_vetoes and vetoed({"bbox": [x1, y1, x2, y2], "confidence": conf}, stream_vetoes):
+            continue
         if cls is not None and conf < CLS_CHECK_BELOW and not is_photo:
             crop = img[int(y1):int(y2), int(x1):int(x2)]
             if crop.size:

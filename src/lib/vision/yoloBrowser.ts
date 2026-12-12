@@ -135,7 +135,11 @@ export function decodeYoloOutput(
     const y1 = Math.max(0, Math.min(1, ((cy - bh * 0.5 - lb.padY) * invScale) * invSrcH));
     const x2 = Math.max(0, Math.min(1, ((cx + bw * 0.5 - lb.padX) * invScale) * invSrcW));
     const y2 = Math.max(0, Math.min(1, ((cy + bh * 0.5 - lb.padY) * invScale) * invSrcH));
-    if (x2 - x1 < 0.005 || y2 - y1 < 0.005) continue;
+    const normW = x2 - x1;
+    const normH = y2 - y1;
+    if (normW < 0.005 || normH < 0.005) continue;
+    // Reject flat multi-animal horizontal strip artifacts on distant rows
+    if (normH < 0.05 && normW / normH > 4.2) continue;
 
     const bbox: [number, number, number, number] = [x1, y1, x2, y2];
 
@@ -340,6 +344,7 @@ export class BrowserYoloStreamDetector {
     camera: CameraRole,
     el: HTMLVideoElement | HTMLCanvasElement | null,
     timestamp: number,
+    options?: { wideScene?: "auto" | "on" | "off" },
   ): Promise<FrameResult> {
     if (!el) throw new Error("no-frame");
     const srcW = el instanceof HTMLVideoElement ? el.videoWidth : el.width;
@@ -353,8 +358,77 @@ export class BrowserYoloStreamDetector {
     const started = performance.now();
     try {
       const rt = await loadRuntime();
-      const decoded = await runSingleCrop(rt, el, 0, 0, srcW, srcH, 0.18);
-      const tracked = this.trackers[camera].update(decoded.livestock, timestamp);
+      const full = await runSingleCrop(rt, el, 0, 0, srcW, srcH, 0.18);
+      let candidates: Detection[] = [...full.livestock];
+      const vetoes: VetoBox[] = [...full.vetoes];
+
+      const wideMode = options?.wideScene ?? "auto";
+      const avgArea =
+        candidates.length > 0
+          ? candidates.reduce((s, d) => s + (d.bbox[2] - d.bbox[0]) * (d.bbox[3] - d.bbox[1]), 0) /
+            candidates.length
+          : 0;
+      const shouldTile =
+        wideMode === "on" ||
+        (wideMode === "auto" && srcW >= 720 && candidates.length >= 5 && avgArea < 0.014);
+
+      // Panoramic valley / distant herd shot: zoom 2x into left & right pasture halves
+      if (shouldTile) {
+        const refBoxes = candidates.map((c) => c.bbox);
+        const y0 = Math.round(srcH * 0.2);
+        const th = srcH - y0;
+        const tiles: [number, number][] = [
+          [0, Math.round(srcW * 0.56)],
+          [Math.round(srcW * 0.44), srcW],
+        ];
+        const seamMargin = 0.03;
+
+        for (const [x0, x1] of tiles) {
+          const tw = x1 - x0;
+          if (tw < 120 || th < 120) continue;
+          const tileRes = await runSingleCrop(rt, el, x0, y0, tw, th, 0.22);
+          for (const v of tileRes.vetoes) {
+            vetoes.push({
+              ...v,
+              bbox: [
+                (x0 + v.bbox[0] * tw) / srcW,
+                (y0 + v.bbox[1] * th) / srcH,
+                (x0 + v.bbox[2] * tw) / srcW,
+                (y0 + v.bbox[3] * th) / srcH,
+              ],
+            });
+          }
+          for (const d of tileRes.livestock) {
+            const touchesSeam =
+              (x0 > 0 && d.bbox[0] < seamMargin) ||
+              (x1 < srcW && d.bbox[2] > 1 - seamMargin) ||
+              (y0 > 0 && d.bbox[1] < seamMargin);
+            const gbox: [number, number, number, number] = [
+              (x0 + d.bbox[0] * tw) / srcW,
+              (y0 + d.bbox[1] * th) / srcH,
+              (x0 + d.bbox[2] * tw) / srcW,
+              (y0 + d.bbox[3] * th) / srcH,
+            ];
+            let maxIoa = 0;
+            let maxIou = 0;
+            let peeksAbove = false;
+            const gh = Math.max(1e-6, gbox[3] - gbox[1]);
+            for (const fb of refBoxes) {
+              const ioa = boxIoA(gbox, fb);
+              const iou = boxIoU(gbox, fb);
+              if (ioa > maxIoa) maxIoa = ioa;
+              if (iou > maxIou) maxIou = iou;
+              if (ioa > 0.5 && gbox[1] < fb[1] - 0.06 * gh) peeksAbove = true;
+            }
+            if (touchesSeam && maxIoa > 0.35) continue;
+            if ((!peeksAbove && maxIoa > 0.8) || maxIou > 0.5) continue;
+            candidates.push({ ...d, bbox: gbox });
+          }
+        }
+        candidates = dedupDetections(vetoNonLivestock(candidates, vetoes), 0.52);
+      }
+
+      const tracked = this.trackers[camera].update(candidates, timestamp);
       return {
         camera,
         timestamp,

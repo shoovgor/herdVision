@@ -24,6 +24,7 @@ import {
   Upload,
   Wifi,
   WifiOff,
+  ZoomIn,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -117,6 +118,7 @@ function LiveCounting() {
   const [gate, setGate] = useState<GateLine>(DEFAULT_VERTICAL_GATE);
   const [gateDirMode, setGateDirMode] = useState<GateCountDirectionMode>("forward");
   const [mergeBogMal, setMergeBogMal] = useState(true);
+  const [wideScene, setWideScene] = useState<"auto" | "on">("auto");
 
   const [status, setStatus] = useState<SessionStatus>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -285,12 +287,12 @@ function LiveCounting() {
       // Fast local in-browser YOLO11n + ByteTrackLite directly on <video> element
       const elA = stageRef.current?.frameElement() ?? null;
       if (!dual) {
-        return [await browserDetector.current.detectFromElement("primary", elA, now)];
+        return [await browserDetector.current.detectFromElement("primary", elA, now, { wideScene })];
       }
       const elB = secondaryRef.current?.video() ?? null;
       return Promise.all([
-        browserDetector.current.detectFromElement("primary", elA, now),
-        browserDetector.current.detectFromElement("secondary", elB, now),
+        browserDetector.current.detectFromElement("primary", elA, now, { wideScene }),
+        browserDetector.current.detectFromElement("secondary", elB, now, { wideScene }),
       ]);
     };
 
@@ -368,7 +370,7 @@ function LiveCounting() {
       stop = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running, canCount, url, dual, activeCal, animated, useServer, effectiveCountMethod, gateDirMode]);
+  }, [running, canCount, url, dual, activeCal, animated, useServer, effectiveCountMethod, gateDirMode, wideScene]);
 
   const sceneEstimate = useMemo(() => counter.current.estimate(), [tick]);
   const gateEstimate = useMemo(
@@ -729,6 +731,21 @@ function LiveCounting() {
                   <option value="net">Цэвэр (Орсон − Буцсан)</option>
                   <option value="both">Хоёр тал (⇄)</option>
                 </select>
+              )}
+              {!animated && (
+                <button
+                  type="button"
+                  onClick={() => setWideScene((w) => (w === "on" ? "auto" : "on"))}
+                  title="Алсын хөндий, өтгөн сүргийн бичлэгт жижиг малыг 2× томруулж илрүүлэх"
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                    wideScene === "on"
+                      ? "bg-amber-500/20 text-amber-800 dark:text-amber-300"
+                      : "border bg-background text-muted-foreground hover:bg-secondary"
+                  }`}
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                  {wideScene === "on" ? "Холын сүрэг: 2×" : "Холын сүрэг"}
+                </button>
               )}
               <button
                 type="button"

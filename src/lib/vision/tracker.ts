@@ -71,10 +71,10 @@ export class ByteTrackLite {
   private readonly maxStaleMs: number;
 
   constructor(opts: ByteTrackOptions = {}) {
-    this.highThresh = opts.highThresh ?? 0.30;
-    this.lowThresh = opts.lowThresh ?? 0.16;
-    this.maxMissed = opts.maxMissed ?? 12;
-    this.maxStaleMs = opts.maxStaleMs ?? 1800;
+    this.highThresh = opts.highThresh ?? 0.26;
+    this.lowThresh = opts.lowThresh ?? 0.15;
+    this.maxMissed = opts.maxMissed ?? 24;
+    this.maxStaleMs = opts.maxStaleMs ?? 3200;
   }
 
   reset() {
@@ -95,10 +95,11 @@ export class ByteTrackLite {
       else if (d.confidence >= this.lowThresh) lowDets.push(d);
     }
 
-    // Predict current positions using constant-velocity model
+    // Predict current positions using damped constant-velocity model so occluded grazing animals don't drift away
     const predicted = this.tracks.map((t) => {
-      const dt = Math.max(0, Math.min(600, timestampMs - t.lastSeenMs));
-      return shiftBox(t.bbox, t.vx * dt, t.vy * dt);
+      const dt = Math.max(0, Math.min(450, timestampMs - t.lastSeenMs));
+      const damp = t.missed > 0 ? Math.pow(0.8, t.missed) : 1;
+      return shiftBox(t.bbox, t.vx * dt * damp, t.vy * dt * damp);
     });
 
     const matchedTracks = new Set<number>();

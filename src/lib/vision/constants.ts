@@ -8,8 +8,8 @@ export const VISION = {
   /** Average confidence under this marks the session as uncertain. */
   UNCERTAIN_CONFIDENCE: 0.45,
   FRAME_INTERVAL_MS: 80,
-  JPEG_QUALITY: 0.7,
-  CAPTURE_WIDTH: 640,
+  JPEG_QUALITY: 0.82,
+  CAPTURE_WIDTH: 1280,
   REQUEST_TIMEOUT_MS: 15000,
   PHOTO_TIMEOUT_MS: 65000,
   MAX_CONSECUTIVE_ERRORS: 5,

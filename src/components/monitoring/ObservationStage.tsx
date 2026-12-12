@@ -37,6 +37,14 @@ function stageSpeciesLabel(species: Species, mergeBog: boolean): string {
   return SPECIES_LABEL[species];
 }
 
+const STAGE_SPECIES_COLORS: Record<Species, { border: string; badge: string }> = {
+  sheep: { border: "border-emerald-400", badge: "bg-emerald-600 text-white" },
+  goat: { border: "border-violet-400", badge: "bg-violet-600 text-white" },
+  horse: { border: "border-amber-400", badge: "bg-amber-500 text-slate-950" },
+  cattle: { border: "border-sky-400", badge: "bg-sky-500 text-white" },
+  camel: { border: "border-rose-400", badge: "bg-rose-500 text-white" },
+};
+
 export const ObservationStage = forwardRef<ObservationStageHandle, Props>(function ObservationStage(
   {
     title,
@@ -248,29 +256,47 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
       {/* Bounding boxes */}
       {detections.map((d, i) => {
         const [x1, y1, x2, y2] = d.bbox;
+        const bw = x2 - x1;
+        const bh = y2 - y1;
         const isCounted = d.trackId != null && (countedTrackIds?.has(d.trackId) ?? false);
+        const isCompact = detections.length >= 14 || bw < 0.065 || bh < 0.06;
+        const colorKey: Species = mergeBogMal && d.species === "goat" ? "sheep" : d.species;
+        const palette = STAGE_SPECIES_COLORS[colorKey];
         return (
           <div
             key={d.trackId ?? `n${i}`}
-            className={`pointer-events-none absolute rounded-md border-2 transition-all duration-100 ease-linear ${
-              isCounted ? "border-emerald-400 bg-emerald-400/10" : "border-accent"
+            className={`pointer-events-none absolute transition-all duration-100 ease-linear ${
+              isCompact ? "rounded-xs border-[1.5px]" : "rounded-md border-2"
+            } ${
+              isCounted ? "border-emerald-300 bg-emerald-400/15" : palette.border
             } ${d.occluded ? "border-dashed opacity-80" : ""}`}
             style={{
               left: `${x1 * 100}%`,
               top: `${y1 * 100}%`,
-              width: `${(x2 - x1) * 100}%`,
-              height: `${(y2 - y1) * 100}%`,
+              width: `${bw * 100}%`,
+              height: `${bh * 100}%`,
             }}
           >
-            <span
-              className={`absolute -top-6 left-0 inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-semibold shadow-sm ${
-                isCounted ? "bg-emerald-500 text-white" : "bg-accent text-accent-foreground"
-              }`}
-            >
-              {isCounted && <Check className="h-3 w-3 stroke-[3]" />}
-              #{d.globalId ?? d.trackId ?? "?"} {stageSpeciesLabel(d.species, mergeBogMal)} ·{" "}
-              {Math.round(d.confidence * 100)}%{d.occluded ? " · далд" : ""}
-            </span>
+            {isCompact ? (
+              <span
+                className={`absolute -top-4 left-0 inline-flex items-center gap-0.5 whitespace-nowrap rounded-xs px-1 py-0 text-[9px] leading-3.5 font-bold shadow-xs ${
+                  isCounted ? "bg-emerald-500 text-white" : palette.badge
+                }`}
+              >
+                {isCounted && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                #{d.globalId ?? d.trackId ?? i + 1}
+              </span>
+            ) : (
+              <span
+                className={`absolute -top-6 left-0 inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-semibold shadow-sm ${
+                  isCounted ? "bg-emerald-500 text-white" : palette.badge
+                }`}
+              >
+                {isCounted && <Check className="h-3 w-3 stroke-[3]" />}
+                #{d.globalId ?? d.trackId ?? "?"} {stageSpeciesLabel(d.species, mergeBogMal)} ·{" "}
+                {Math.round(d.confidence * 100)}%{d.occluded ? " · далд" : ""}
+              </span>
+            )}
           </div>
         );
       })}
