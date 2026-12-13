@@ -62,4 +62,17 @@ describe("YOLO11n browser decoder & dog/person veto", () => {
     ]);
     expect(withRider).toHaveLength(2);
   });
+
+  it("decodes native YOLO26 end-to-end NMS-free [1, N, 6] output tensors", () => {
+    const lb = computeLetterbox(640, 480, 640, 480);
+    // [x1, y1, x2, y2, score, classId]
+    const data = new Float32Array([
+      100, 120, 220, 260, 0.91, 18, // sheep
+      300, 200, 420, 340, 0.85, 16, // dog (veto)
+      304, 204, 418, 338, 0.48, 19, // same dog misread as cattle -> vetoed
+    ]);
+    const decoded = decodeYoloOutput(data, [1, 3, 6], lb, 0.22);
+    expect(decoded.livestock).toHaveLength(1);
+    expect(decoded.livestock[0]?.species).toBe("sheep");
+  });
 });

@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { HerdReIdPanel } from "@/components/HerdReIdPanel";
 import { CameraFeed, type CameraFeedHandle } from "@/components/monitoring/CameraFeed";
 import { ObservationStage, type ObservationStageHandle } from "@/components/monitoring/ObservationStage";
 import { CalibrationPanel } from "@/components/monitoring/CalibrationPanel";
@@ -355,7 +356,7 @@ function LiveCounting() {
           } else if (++errors >= VISION.MAX_CONSECUTIVE_ERRORS) {
             setError(
               http
-                ? "Colab сервертэй холбогдож чадсангүй. «Төхөөрөмж дээр (YOLO11n)» горим руу шилжих эсвэл ngrok хаягаа шалгана уу."
+                ? "Colab сервертэй холбогдож чадсангүй. «Төхөөрөмж дээр (YOLO26n)» горим руу шилжих эсвэл ngrok хаягаа шалгана уу."
                 : "Төхөөрөмж дээрх AI загвар ачаалахад алдаа гарлаа. Хуудсаа дахин ачаална уу.",
             );
             setStatus("failed");
@@ -428,7 +429,7 @@ function LiveCounting() {
     }
     if (useServer && !hasUrl) {
       setAdvanced(true);
-      setError("Colab серверийн хаяг оруулаагүй байна. Хаяг оруулах эсвэл «Төхөөрөмж дээр (YOLO11n)» сонгоно уу.");
+      setError("Colab серверийн хаяг оруулаагүй байна. Хаяг оруулах эсвэл «Төхөөрөмж дээр (YOLO26n)» сонгоно уу.");
       return;
     }
 
@@ -525,8 +526,8 @@ function LiveCounting() {
                 <>
                   <Cpu className="h-3.5 w-3.5 text-primary" />
                   {localModelStatus === "loading"
-                    ? "YOLO11n ачаалж байна…"
-                    : `YOLO11n (${localBackend === "webgpu" ? "WebGPU" : "WASM"})`}
+                    ? "YOLO26n ачаалж байна…"
+                    : `YOLO26n (${localBackend === "webgpu" ? "WebGPU" : "WASM"})`}
                 </>
               )}
             </span>
@@ -595,7 +596,7 @@ function LiveCounting() {
               ) : (
                 <Cpu className="h-3.5 w-3.5" />
               )}
-              Төхөөрөмж дээр (YOLO11n)
+              Төхөөрөмж дээр (YOLO26n)
             </button>
             <button
               type="button"
@@ -953,6 +954,17 @@ function LiveCounting() {
             >
               <RotateCcw /> Шинэ тооллого
             </Button>
+
+            {!animated && (
+              <div className="mt-4">
+                <HerdReIdPanel
+                  userId={user?.id ?? null}
+                  sourceElement={stageRef.current?.frameElement() ?? null}
+                  detections={dets.primary}
+                  currentAnimals={groupedSpecies.entries.map(([species, count]) => ({ species, count }))}
+                />
+              </div>
+            )}
           </div>
         )}
 
@@ -1013,7 +1025,7 @@ function LiveCounting() {
                       setStatus("idle");
                     }}
                   >
-                    <Cpu /> Төхөөрөмж дээр (YOLO11n) ашиглах
+                    <Cpu /> Төхөөрөмж дээр (YOLO26n) ашиглах
                   </Button>
                 )}
               </div>
@@ -1068,7 +1080,7 @@ function LiveCounting() {
                   onChange={(e) => setUrl(e.target.value)}
                 />
                 <p className="mt-1.5 text-xs text-muted-foreground">
-                  Сервергүй үед «Төхөөрөмж дээр (YOLO11n)» хөдөлгүүр интернэт/Colab шаардахгүй шууд хөтөч дээр ажиллана.
+                  Сервергүй үед «Төхөөрөмж дээр (YOLO26n)» хөдөлгүүр интернэт/Colab шаардахгүй шууд хөтөч дээр ажиллана.
                 </p>
               </div>
 

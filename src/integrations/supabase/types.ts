@@ -66,6 +66,51 @@ export type Database = {
         }
         Relationships: []
       }
+      herd_animals: {
+        Row: {
+          id: string
+          user_id: string
+          name: string
+          species: string
+          coat_label: string
+          crop_url: string
+          embedding: Json | null
+          coat_signature: Json
+          seen_count: number
+          notes: string
+          last_seen_at: string
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          user_id: string
+          name?: string
+          species?: string
+          coat_label?: string
+          crop_url?: string
+          embedding?: Json | null
+          coat_signature?: Json
+          seen_count?: number
+          notes?: string
+          last_seen_at?: string
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          user_id?: string
+          name?: string
+          species?: string
+          coat_label?: string
+          crop_url?: string
+          embedding?: Json | null
+          coat_signature?: Json
+          seen_count?: number
+          notes?: string
+          last_seen_at?: string
+          created_at?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never

@@ -55,10 +55,11 @@ MATCH_DIST = float(os.getenv("MATCH_DIST", "0.08"))  # keep equal to VISION.FUSI
 OCCLUSION_OVERLAP = float(os.getenv("OCCLUSION_OVERLAP", "0.15"))
 CLS_CHECK_BELOW = float(os.getenv("CLS_CHECK_BELOW", "0.45"))  # re-classify crops under this confidence
 USE_OBB = os.getenv("USE_OBB", "0") == "1"  # drone / top-down shots only
-MODEL_NAME = os.getenv("YOLO_MODEL", "yolov8m-worldv2.pt")
-COCO_MODEL_NAME = os.getenv("COCO_MODEL", "yolo11x.pt")
+MODEL_NAME = os.getenv("YOLO_MODEL", "yoloe-26l-seg.pt")
+COCO_MODEL_NAME = os.getenv("COCO_MODEL", "yolo26x.pt")
 EMBED_MODEL_NAME = os.getenv("EMBED_MODEL", "google/embeddinggemma-2")
 USE_EMBEDDINGGEMMA = os.getenv("USE_EMBEDDINGGEMMA", "1") == "1"
+REID_MRL_DIM = 128  # Matryoshka 128-D slice retains ~98% of 768-D EmbeddingGemma 2 Re-ID accuracy
 COCO_LIVESTOCK = {17: "horse", 18: "sheep", 19: "cow"}
 EXTRA_CLASSES = ["goat", "kid", "billy", "camel"]
 
@@ -82,19 +83,51 @@ NEGATIVE_PROMPTS = [
 ]
 
 # ---- models -------------------------------------------------------------------
+active_open_vocab_name = MODEL_NAME
+active_coco_name = None
+
+
 def load_detector():
+    global active_open_vocab_name
+    # Prefer Ultralytics YOLOE-26 open-vocabulary detector, falling back to YOLO-World v2
     try:
-        m = YOLO(MODEL_NAME)
+        from ultralytics import YOLOE
+        for candidate in (MODEL_NAME, "yoloe-26s-seg.pt", "yoloe-11l-seg.pt"):
+            if not candidate.startswith("yoloe"):
+                continue
+            try:
+                m = YOLOE(candidate)
+                m.set_classes(CLASSES)
+                active_open_vocab_name = candidate
+                print(f"Loaded YOLOE open-vocab model: {candidate}")
+                return m
+            except Exception as e:
+                print(f"YOLOE {candidate} unavailable, trying fallback:", e)
     except Exception:
-        print("Fallback to yolov8s-world.pt...")
-        m = YOLO("yolov8s-world.pt")
+        pass
+
+    for world_name in ("yolov8m-worldv2.pt", "yolov8s-world.pt"):
+        try:
+            m = YOLO(world_name)
+            m.set_classes(CLASSES)
+            active_open_vocab_name = world_name
+            return m
+        except Exception:
+            continue
+    m = YOLO("yolov8s-world.pt")
     m.set_classes(CLASSES)
+    active_open_vocab_name = "yolov8s-world.pt"
     return m
 
+
 def load_coco_photo_detector():
-    for name in (COCO_MODEL_NAME, "yolo11l.pt", "yolo11m.pt"):
+    global active_coco_name
+    for name in (COCO_MODEL_NAME, "yolo26l.pt", "yolo11x.pt", "yolo11l.pt", "yolo11m.pt"):
         try:
-            return YOLO(name)
+            m = YOLO(name)
+            active_coco_name = name
+            print(f"Loaded primary COCO livestock detector: {name}")
+            return m
         except Exception:
             continue
     return None
@@ -288,6 +321,32 @@ def embed_crops(img: np.ndarray, items: list[dict]) -> list[np.ndarray | None]:
     return out
 
 
+def mrl_slice(vec: np.ndarray, dim: int = REID_MRL_DIM) -> list[float]:
+    """Extract & L2-normalize the Matryoshka prefix of an EmbeddingGemma 2 vector for compact Re-ID."""
+    sub = np.asarray(vec[:dim], dtype=np.float32)
+    norm = float(np.linalg.norm(sub))
+    if norm > 1e-6:
+        sub = sub / norm
+    return [round(float(x), 4) for x in sub]
+
+
+def attach_reid_embeddings(img: np.ndarray, items: list[dict], max_crops: int = 64) -> None:
+    """Attach 128-D EmbeddingGemma 2 visual fingerprints to detected animals for cross-day Re-ID."""
+    if embed_model is None or not items:
+        return
+    need_idx = [i for i, d in enumerate(items) if d.get("embedding") is None]
+    if not need_idx:
+        return
+    # Prioritize distinctive Bod mal & goats first, then highest-confidence animals
+    priority = {"horse": 0, "cow": 0, "camel": 0, "goat": 1, "sheep": 2}
+    need_idx.sort(key=lambda i: (priority.get(items[i]["class"], 2), -items[i]["confidence"]))
+    chosen = need_idx[:max_crops]
+    vecs = embed_crops(img, [items[i] for i in chosen])
+    for idx, vec in zip(chosen, vecs):
+        if vec is not None:
+            items[idx]["embedding"] = mrl_slice(vec)
+
+
 def refine_species_with_embedding_gemma(img: np.ndarray, items: list[dict]) -> list[dict]:
     """Zero-shot false-positive rejection (trees/grass) + species verification via EmbeddingGemma 2."""
     if embed_model is None or embed_species_protos is None or not items:
@@ -328,6 +387,7 @@ def refine_species_with_embedding_gemma(img: np.ndarray, items: list[dict]) -> l
             # Only override YOLO species when EmbeddingGemma 2 has a clear semantic margin
             if float(sims[best_i] - sims[second_i]) >= 0.04:
                 d["class"] = embed_species_keys[best_i]
+            d["embedding"] = mrl_slice(vec)
         return [d for i, d in enumerate(items) if i not in drop_ids]
     except Exception as e:
         print("EmbeddingGemma refine fallback:", e)
@@ -472,6 +532,7 @@ def analyse_photo(img: np.ndarray):
     candidates = [c for c in candidates if not vetoed(c, vetoes)]
     merged = nms_merge(candidates, iou_thresh=0.55)
     merged = refine_species_with_embedding_gemma(img, merged)
+    attach_reid_embeddings(img, merged)
     out = [
         {
             "bbox": d["bbox"],
@@ -481,6 +542,7 @@ def analyse_photo(img: np.ndarray):
             "mask": None,
             "depth_rank": idx,
             "occluded": False,
+            "embedding": d.get("embedding"),
         }
         for idx, d in enumerate(merged)
     ]
@@ -670,7 +732,8 @@ fusion = Fusion()
 def health():
     return {
         "ok": True,
-        "model": MODEL_NAME,
+        "model": active_open_vocab_name,
+        "coco_model": active_coco_name,
         "coco_photo": coco_photo is not None,
         "embeddinggemma": embed_model is not None,
         "depth": depth is not None,

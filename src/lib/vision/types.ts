@@ -16,6 +16,8 @@ export interface Detection {
   occluded?: boolean | undefined;
   /** Cross-camera id: the same animal seen by both cameras shares it. */
   globalId?: number | null | undefined;
+  /** Compact L2-normalized EmbeddingGemma 2 visual Re-ID vector (128-D MRL slice) when provided by service. */
+  embedding?: number[] | undefined;
 }
 
 export interface FrameResult {

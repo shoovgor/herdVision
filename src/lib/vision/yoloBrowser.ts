@@ -2,7 +2,7 @@ import { ByteTrackLite } from "./tracker";
 import { boxIoU, dedupDetections } from "./postprocess";
 import type { CameraRole, Detection, FrameResult, Species } from "./types";
 
-const MODEL_URL = "/models/yolo11n.onnx";
+const MODEL_URL = "/models/yolo26n.onnx";
 const ORT_WASM_PATHS = "/ort/";
 
 /** Standard COCO-80 livestock class IDs mapped to HerdVision canonical Species. */
@@ -83,8 +83,9 @@ export function computeLetterbox(
 }
 
 /**
- * Decodes Ultralytics YOLO11 ONNX output tensor `[1, 4 + numClasses, numAnchors]`
- * into normalized `[0..1]` livestock detections and non-livestock veto boxes.
+ * Decodes Ultralytics YOLO26 / YOLO11 ONNX output tensor:
+ * - Standard anchor layout `[1, 4 + numClasses, numAnchors]`
+ * - Native YOLO26 end-to-end NMS-free layout `[1, maxDet, 6]` (`[x1, y1, x2, y2, score, cls]`)
  */
 export function decodeYoloOutput(
   data: Float32Array,
@@ -92,8 +93,53 @@ export function decodeYoloOutput(
   lb: LetterboxTransform,
   minConf = 0.22,
 ): DecodedYoloResult {
-  const channels = dims[1] ?? 0;
-  const anchors = dims[2] ?? 0;
+  const dim1 = dims[1] ?? 0;
+  const dim2 = dims[2] ?? 0;
+
+  // Native YOLO26 end-to-end NMS-free export: [1, 300, 6] => [x1, y1, x2, y2, conf, classId]
+  if (dim2 === 6 && dim1 > 0) {
+    const rawLivestock: Detection[] = [];
+    const rawVetoes: VetoBox[] = [];
+    const invSrcW = 1 / Math.max(1, lb.srcW);
+    const invSrcH = 1 / Math.max(1, lb.srcH);
+    const invScale = 1 / lb.scale;
+
+    for (let i = 0; i < dim1; i++) {
+      const base = i * 6;
+      const conf = data[base + 4] ?? 0;
+      if (conf < minConf) continue;
+      const cls = Math.round(data[base + 5] ?? -1);
+      const px1 = data[base] ?? 0;
+      const py1 = data[base + 1] ?? 0;
+      const px2 = data[base + 2] ?? 0;
+      const py2 = data[base + 3] ?? 0;
+
+      const x1 = Math.max(0, Math.min(1, (px1 - lb.padX) * invScale * invSrcW));
+      const y1 = Math.max(0, Math.min(1, (py1 - lb.padY) * invScale * invSrcH));
+      const x2 = Math.max(0, Math.min(1, (px2 - lb.padX) * invScale * invSrcW));
+      const y2 = Math.max(0, Math.min(1, (py2 - lb.padY) * invScale * invSrcH));
+      const normW = x2 - x1;
+      const normH = y2 - y1;
+      if (normW < 0.005 || normH < 0.005) continue;
+      if (normH < 0.05 && normW / normH > 4.2) continue;
+
+      const bbox: [number, number, number, number] = [x1, y1, x2, y2];
+      if (COCO_VETO_IDS.has(cls)) {
+        if (conf >= 0.3) rawVetoes.push({ bbox, confidence: conf, classId: cls });
+        continue;
+      }
+      const species = COCO_SPECIES[cls] ?? (cls >= 0 && cls < 5 ? CUSTOM_5_SPECIES[cls] : undefined);
+      if (!species) continue;
+      rawLivestock.push({ bbox, species, confidence: conf, trackId: null });
+    }
+    return {
+      livestock: vetoNonLivestock(dedupDetections(rawLivestock, 0.55), rawVetoes),
+      vetoes: rawVetoes,
+    };
+  }
+
+  const channels = dim1;
+  const anchors = dim2;
   const numClasses = channels - 4;
   if (numClasses <= 0 || anchors <= 0) {
     return { livestock: [], vetoes: [] };

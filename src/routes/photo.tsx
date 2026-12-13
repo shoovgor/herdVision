@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { HerdReIdPanel } from "@/components/HerdReIdPanel";
 import { useHerder } from "@/hooks/useHerder";
 import { formatSupabaseError, saveRecord } from "@/lib/records";
 import { PHOTO, normalizeResult, validatePhoto, type PastureResult } from "@/lib/pasture/schema";
@@ -115,6 +116,8 @@ function PhotoCounting() {
   const [serviceUrl, setServiceUrl] = useState("");
   const [showConfig, setShowConfig] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const photoImgRef = useRef<HTMLImageElement>(null);
+  const [photoLoaded, setPhotoLoaded] = useState(0);
   const { user } = useHerder();
   const [saving, setSaving] = useState(false);
   const [savedId, setSavedId] = useState<string | null>(null);
@@ -598,11 +601,13 @@ function PhotoCounting() {
                   } ${addPinMode ? "cursor-crosshair" : ""}`}
                 >
                   <img
+                    ref={photoImgRef}
                     src={preview}
                     alt="Сонгосон бэлчээрийн зураг"
                     className={`block select-none ${
                       zoomed ? "w-full h-auto" : "max-h-[560px] max-w-full h-auto w-auto"
                     }`}
+                    onLoad={() => setPhotoLoaded((n) => n + 1)}
                     onError={() => {
                       setFile(null);
                       setError("Зургийг нээж чадсангүй. Өөр зураг сонгоно уу.");
@@ -1054,9 +1059,20 @@ function PhotoCounting() {
           {error && <p role="alert" className="break-words rounded-lg bg-destructive/10 p-4 text-sm text-destructive">{error}</p>}
 
           {visibleDetections.length > 0 && (
-            <p className="flex items-center gap-2 text-sm text-success font-medium">
-              <CheckCircle2 className="h-4 w-4" /> Нийт {visibleDetections.length} мал амжилттай илрүүлж хүрээллээ. Хүрээ дээр хулгана аваачиж шалгах эсвэл × дарж хасаж болно.
-            </p>
+            <>
+              <p className="flex items-center gap-2 text-sm text-success font-medium">
+                <CheckCircle2 className="h-4 w-4" /> Нийт {visibleDetections.length} мал амжилттай илрүүлж хүрээллээ. Хүрээ дээр хулгана аваачиж шалгах эсвэл × дарж хасаж болно.
+              </p>
+
+              <HerdReIdPanel
+                key={`reid-${photoLoaded}`}
+                userId={user?.id ?? null}
+                sourceElement={photoImgRef.current}
+                detections={visibleDetections}
+                currentAnimals={entries.map((e) => ({ species: e.species, count: e.count }))}
+                onHoverDetection={setHoveredIdx}
+              />
+            </>
           )}
 
           <p className="flex gap-2 text-sm text-muted-foreground">

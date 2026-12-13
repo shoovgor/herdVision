@@ -70,6 +70,7 @@ export class HttpInferenceClient implements InferenceClient {
           depthRank: d.depth_rank ?? undefined,
           occluded: d.occluded ?? undefined,
           globalId: d.global_id ?? undefined,
+          embedding: Array.isArray(d.embedding) ? (d.embedding as number[]) : undefined,
         };
       })
       .filter(Boolean);
