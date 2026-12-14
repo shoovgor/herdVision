@@ -20,7 +20,7 @@
         ]
       },
       {
-        "source": "/(models|ort)/**",
+        "source": "/(models|ort|avatars)/**",
         "headers": [
           {
             "key": "Cache-Control",

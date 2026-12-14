@@ -18,6 +18,7 @@ export type Database = {
           name: string
           region: string
           phone: string
+          avatar_url: string
           updated_at: string
         }
         Insert: {
@@ -25,6 +26,7 @@ export type Database = {
           name?: string
           region?: string
           phone?: string
+          avatar_url?: string
           updated_at?: string
         }
         Update: {
@@ -32,6 +34,7 @@ export type Database = {
           name?: string
           region?: string
           phone?: string
+          avatar_url?: string
           updated_at?: string
         }
         Relationships: []

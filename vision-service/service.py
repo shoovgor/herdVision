@@ -212,8 +212,8 @@ def reset_trackers():
 def load(upload: UploadFile) -> np.ndarray:
     raw = upload.file.read()
     pil = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
-    # Cap ultra-large images so 8-pass tiled inference never runs out of GPU VRAM
-    max_side = 2400
+    # Preserve up to 3200px so distant aerial/hillside herds retain sharp 10-20px silhouettes
+    max_side = 3200
     if max(pil.size) > max_side:
         pil.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
     return cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
@@ -369,24 +369,28 @@ def refine_species_with_embedding_gemma(img: np.ndarray, items: list[dict]) -> l
         for idx, d, vec in zip(uncertain_idx, uncertain, vecs):
             if vec is None:
                 continue
+            cw = max(0.0, d["bbox"][2] - d["bbox"][0])
+            ch = max(0.0, d["bbox"][3] - d["bbox"][1])
             sims = embed_species_protos @ vec
             best_animal_sim = float(np.max(sims))
-            # Reject dogs / people that slipped through as livestock
-            if embed_neg_protos is not None:
+            # Reject dogs / people that slipped through as livestock (only on clear >=36px crops)
+            if embed_neg_protos is not None and cw >= 36 and ch >= 36:
                 if float(np.max(embed_neg_protos @ vec)) >= best_animal_sim + 0.03:
                     drop_ids.add(idx)
                     continue
-            # Reject low-confidence hallucinations (tree branches, bushes, rocks, empty grass)
-            if embed_bg_protos is not None and d["confidence"] < 0.42:
+            # Reject low-confidence tree/bush/grass hallucinations, but NEVER drop tiny (<44px)
+            # distant hillside animals whose tight crops naturally contain surrounding pasture grass
+            if embed_bg_protos is not None and d["confidence"] < 0.42 and cw >= 44 and ch >= 44:
                 best_bg_sim = float(np.max(embed_bg_protos @ vec))
                 if best_bg_sim >= best_animal_sim - 0.02:
                     drop_ids.add(idx)
                     continue
-            order = np.argsort(-sims)
-            best_i, second_i = int(order[0]), int(order[1])
-            # Only override YOLO species when EmbeddingGemma 2 has a clear semantic margin
-            if float(sims[best_i] - sims[second_i]) >= 0.04:
-                d["class"] = embed_species_keys[best_i]
+            if cw >= 32 and ch >= 32:
+                order = np.argsort(-sims)
+                best_i, second_i = int(order[0]), int(order[1])
+                # Only override YOLO species when EmbeddingGemma 2 has a clear semantic margin
+                if float(sims[best_i] - sims[second_i]) >= 0.04:
+                    d["class"] = embed_species_keys[best_i]
             d["embedding"] = mrl_slice(vec)
         return [d for i, d in enumerate(items) if i not in drop_ids]
     except Exception as e:
@@ -404,7 +408,7 @@ def analyse_photo(img: np.ndarray):
         # 1. Full-frame high-res pass (strong on foreground/midground sheep, cows, horses)
         r_full = coco_photo.predict(
             img, classes=list(COCO_LIVESTOCK.keys()) + list(COCO_VETO.keys()),
-            conf=CONF, iou=PHOTO_IOU, imgsz=1280, max_det=300, verbose=False
+            conf=min(CONF, 0.18), iou=PHOTO_IOU, imgsz=1280, max_det=500, verbose=False
         )[0]
         full_boxes = []
         if r_full.boxes is not None:
@@ -466,10 +470,21 @@ def analyse_photo(img: np.ndarray):
         ov = 0.25
         xs = [(0, int(w * (0.5 + ov / 2))), (int(w * (0.5 - ov / 2)), w)]
         ys = [(0, int(h * (0.5 + ov / 2))), (int(h * (0.5 - ov / 2)), h)]
-        run_tiles([(x0, y0, x1, y1) for x0, x1 in xs for y0, y1 in ys], max(CONF, 0.32))
+        run_tiles([(x0, y0, x1, y1) for x0, x1 in xs for y0, y1 in ys], 0.20)
 
-        # Mega-flock (35+ animals): run 4x3 deep overlapping grid to zoom both top ridge & dense foreground clusters
-        if len(candidates) >= 35:
+        def median_rel_box_area(items):
+            if not items:
+                return 1.0
+            areas = sorted(
+                ((c["bbox"][2] - c["bbox"][0]) * (c["bbox"][3] - c["bbox"][1])) / max(1.0, float(w * h))
+                for c in items
+            )
+            return areas[len(areas) // 2]
+
+        med_area = median_rel_box_area(candidates)
+
+        # Crowded or distant herd: run 4x3 overlapping deep grid
+        if len(candidates) >= 14 or (len(candidates) >= 4 and med_area < 0.008):
             cols = [
                 (0, int(w * 0.32)),
                 (int(w * 0.22), int(w * 0.55)),
@@ -482,16 +497,36 @@ def analyse_photo(img: np.ndarray):
                 (int(h * 0.58), h),
             ]
             deep_rects = [(x0, y0, x1, y1) for x0, x1 in cols for y0, y1 in rows]
-            run_tiles(deep_rects, 0.24, max_rel_area=0.035)
+            run_tiles(deep_rects, 0.18, max_rel_area=0.035)
+
+            # Ultra-wide aerial / distant hillside herd (tiny <0.38% animals): run 6x4 micro-grid
+            med_area = median_rel_box_area(candidates)
+            if med_area < 0.0038 or (len(candidates) >= 45 and med_area < 0.006):
+                m_cols = [
+                    (0, int(w * 0.22)),
+                    (int(w * 0.15), int(w * 0.37)),
+                    (int(w * 0.31), int(w * 0.53)),
+                    (int(w * 0.47), int(w * 0.69)),
+                    (int(w * 0.63), int(w * 0.85)),
+                    (int(w * 0.78), w),
+                ]
+                m_rows = [
+                    (int(h * 0.12), int(h * 0.38)),
+                    (int(h * 0.30), int(h * 0.56)),
+                    (int(h * 0.48), int(h * 0.74)),
+                    (int(h * 0.66), int(h * 0.94)),
+                ]
+                micro_rects = [(x0, y0, x1, y1) for x0, x1 in m_cols for y0, y1 in m_rows]
+                run_tiles(micro_rects, 0.15, max_rel_area=0.012)
         elif len(candidates) >= 5:
-            # Medium herd: Horizon 3x zoom strip (y = 0%..55%)
+            # Close/medium herd: Horizon 3x zoom strip (y = 0%..55%)
             hy1 = int(h * 0.55)
             horizon_rects = [
                 (0, 0, int(w * 0.42), hy1),
                 (int(w * 0.29), 0, int(w * 0.71), hy1),
                 (int(w * 0.58), 0, w, hy1),
             ]
-            run_tiles(horizon_rects, max(CONF, 0.35), max_rel_area=0.05, drop_bottom_seam=True)
+            run_tiles(horizon_rects, 0.24, max_rel_area=0.05, drop_bottom_seam=True)
 
     # 3. YOLO-World pass for non-COCO species (goat, camel) + fallback if coco_photo unavailable
     world = get_detector("primary")

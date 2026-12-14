@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowLeftRight,
+  Camera,
   CheckCircle2,
   ChevronDown,
   Clapperboard,
@@ -34,6 +35,13 @@ import { ObservationStage, type ObservationStageHandle } from "@/components/moni
 import { CalibrationPanel } from "@/components/monitoring/CalibrationPanel";
 import { useHerder } from "@/hooks/useHerder";
 import { formatSupabaseError, saveRecord } from "@/lib/records";
+import {
+  LIMITS,
+  sanitizeNotes,
+  validateManualCount,
+  validateServiceUrl,
+  validateVideoFile,
+} from "@/lib/validation";
 import { HerdCounter } from "@/lib/vision/counter";
 import {
   DEFAULT_HORIZONTAL_GATE,
@@ -53,10 +61,16 @@ import type { CameraRole, Detection, FrameResult, SessionStatus, Species } from 
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "Мал тоолох — HerdVision" },
-      { name: "description", content: "Утасныхаа камераар эсвэл бичлэг дээр малаа шугамаар болон талбайгаар давхардалгүй тоолоорой." },
-      { property: "og:title", content: "Мал тоолох — HerdVision" },
-      { property: "og:description", content: "Утасныхаа камераар эсвэл бичлэг дээр малаа шугамаар болон талбайгаар давхардалгүй тоолоорой." },
+      { title: "Малын тоо толгойн ухаалаг бүртгэл — HerdVision" },
+      {
+        name: "description",
+        content: "Камер, бичлэг болон гэрэл зургаас мал сүргийг давхардалгүй тоолж, бүртгэл хөтлөх систем.",
+      },
+      { property: "og:title", content: "Малын тоо толгойн ухаалаг бүртгэл — HerdVision" },
+      {
+        property: "og:description",
+        content: "Камер, бичлэг болон гэрэл зургаас мал сүргийг давхардалгүй тоолж, бүртгэл хөтлөх систем.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -66,18 +80,17 @@ export const Route = createFileRoute("/")({
 
 const STATUS: Record<SessionStatus, { label: string; tone: string }> = {
   idle: { label: "Бэлэн", tone: "bg-muted text-muted-foreground" },
-  processing: { label: "Эхэлж байна…", tone: "bg-secondary text-secondary-foreground" },
+  processing: { label: "Боловсруулж байна…", tone: "bg-secondary text-secondary-foreground" },
   counting: { label: "Тоолж байна", tone: "bg-success/15 text-success" },
-  uncertain: { label: "Түр эргэлзээтэй", tone: "bg-warning/20 text-accent-foreground" },
+  uncertain: { label: "Нягтлах шаардлагатай", tone: "bg-warning/20 text-accent-foreground" },
   paused: { label: "Түр зогссон", tone: "bg-secondary text-secondary-foreground" },
-  completed: { label: "Дууссан", tone: "bg-primary text-primary-foreground" },
+  completed: { label: "Тооллого дууссан", tone: "bg-primary text-primary-foreground" },
   failed: { label: "Алдаа гарлаа", tone: "bg-destructive/15 text-destructive" },
 };
 
 const BOG_MAL_LABEL = "Бог мал (Хонь, ямаа)";
 
-type Mode = "camera" | "demo";
-type DemoKind = "animated" | "upload";
+type StreamInputKind = "camera" | "upload" | "example";
 type EngineKind = "browser" | "server";
 type CountMethod = "gate" | "scene";
 type ServiceCheck = "none" | "checking" | "ok" | "down";
@@ -106,8 +119,8 @@ function groupDisplaySpecies(
 
 function LiveCounting() {
   const { user } = useHerder();
-  const [mode, setMode] = useState<Mode | null>(null);
-  const [demoKind, setDemoKind] = useState<DemoKind>("animated");
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [streamKind, setStreamKind] = useState<StreamInputKind>("camera");
   const [file, setFile] = useState<File | null>(null);
   const [facing, setFacing] = useState<"environment" | "user">("environment");
   const [cameraOn, setCameraOn] = useState(false);
@@ -151,20 +164,21 @@ function LiveCounting() {
   const stageRef = useRef<ObservationStageHandle>(null);
   const secondaryRef = useRef<CameraFeedHandle>(null);
 
-  const hasUrl = !!url.trim();
-  const animated = mode === "demo" && demoKind === "animated";
-  const dual = animated ? simDual : !!camB;
+  const urlErr = validateServiceUrl(url);
+  const hasUrl = !!url.trim() && !urlErr;
+  const animated = streamKind === "example";
+  const dual = animated ? simDual : streamKind === "camera" && !!camB;
   const effectiveCountMethod: CountMethod = dual ? "scene" : countMethod;
-  const activeCal = mode === "camera" && engine === "server" && hasUrl ? calibration : SIM_CALIBRATION;
+  const activeCal = streamKind === "camera" && engine === "server" && hasUrl ? calibration : SIM_CALIBRATION;
   const running = status === "counting" || status === "uncertain" || status === "processing";
   const useServer = !animated && engine === "server";
-  const canCount = animated || (mode === "camera" ? true : !!file) && (!useServer || hasUrl);
+  const canCount = animated || ((streamKind === "camera" ? true : !!file) && (!useServer || hasUrl));
 
   const source = useMemo<VideoSource | null>(() => {
-    if (mode === "camera" && cameraOn) return new CameraSource(facing);
-    if (mode === "demo" && demoKind === "upload" && file) return new VideoFileSource(file, false);
+    if (streamKind === "camera" && cameraOn) return new CameraSource(facing);
+    if (streamKind === "upload" && file) return new VideoFileSource(file, false);
     return null;
-  }, [mode, cameraOn, facing, demoKind, file]);
+  }, [streamKind, cameraOn, facing, file]);
 
   useEffect(() => {
     setUrl(localStorage.getItem(STORAGE_KEYS.inferenceUrl) ?? "");
@@ -176,9 +190,9 @@ function LiveCounting() {
     }
   }, []);
 
-  // Pre-warm in-browser YOLO11n whenever entering real camera or uploaded-video mode with browser engine
+  // Pre-warm in-browser YOLO26n whenever entering real camera or uploaded-video mode
   useEffect(() => {
-    if (!mode || animated || engine !== "browser") return;
+    if (!workspaceOpen || animated || engine !== "browser") return;
     if (localModelStatus === "ready" || localModelStatus === "loading") return;
     setLocalModelStatus("loading");
     warmupBrowserYolo().then((res) => {
@@ -189,9 +203,8 @@ function LiveCounting() {
         setLocalModelStatus("error");
       }
     });
-  }, [mode, animated, engine, localModelStatus]);
+  }, [workspaceOpen, animated, engine, localModelStatus]);
 
-  // Session clock
   useEffect(() => {
     if (!running) return;
     const t = setInterval(() => setElapsed((e) => e + 1), 1000);
@@ -200,7 +213,7 @@ function LiveCounting() {
 
   const checkService = async () => {
     const u = url.trim();
-    if (!u) {
+    if (!u || validateServiceUrl(u)) {
       setSvcCheck("none");
       return;
     }
@@ -217,7 +230,7 @@ function LiveCounting() {
     const t = setTimeout(checkService, 500);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url]);
+  }, [url, hasUrl]);
 
   const finish = async () => {
     const snap = await stageRef.current?.capture().catch(() => null);
@@ -226,9 +239,8 @@ function LiveCounting() {
     setStatus("completed");
   };
 
-  // Auto-complete when an uploaded video clip finishes playing so it never loops and double-counts
   useEffect(() => {
-    if (!running || mode !== "demo" || demoKind !== "upload") return;
+    if (!running || streamKind !== "upload") return;
     const v = stageRef.current?.video();
     if (!v) return;
     const onEnded = () => {
@@ -237,7 +249,7 @@ function LiveCounting() {
     v.addEventListener("ended", onEnded);
     return () => v.removeEventListener("ended", onEnded);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running, mode, demoKind, source]);
+  }, [running, streamKind, source]);
 
   const saveCalibration = (c: Calibration) => {
     localStorage.setItem(STORAGE_KEYS.calibration, JSON.stringify(c));
@@ -255,12 +267,12 @@ function LiveCounting() {
       setError(null);
       return true;
     } catch {
-      setError("Камерт хандах зөвшөөрөл олгогдсонгүй. Хөтчийн тохиргооноос зөвшөөрнө үү.");
+      setError("Камерт хандах зөвшөөрөл олгогдсонгүй. Хөтчийн тохиргооноос камерын эрхийг зөвшөөрнө үү.");
       return false;
     }
   };
 
-  // Unified counting loop: animated demo, in-browser YOLO11n + ByteTrackLite, or Colab GPU server
+  // Unified counting loop
   useEffect(() => {
     if (!running || !canCount) return;
     const http = useServer && hasUrl ? new HttpInferenceClient(url.trim()) : null;
@@ -285,7 +297,6 @@ function LiveCounting() {
           ? http.detectPair(await grab(), await grabB(), now, activeCal)
           : [await http.detect("primary", await grab(), now, { mode: "stream" })];
       }
-      // Fast local in-browser YOLO11n + ByteTrackLite directly on <video> element
       const elA = stageRef.current?.frameElement() ?? null;
       if (!dual) {
         return [await browserDetector.current.detectFromElement("primary", elA, now, { wideScene })];
@@ -297,7 +308,7 @@ function LiveCounting() {
       ]);
     };
 
-    const intervalMs = animated ? 120 : http ? 220 : VISION.FRAME_INTERVAL_MS;
+    const intervalMs = animated ? 110 : http ? 220 : VISION.FRAME_INTERVAL_MS;
     let stop = false;
     let errors = 0;
     let frames = 0;
@@ -345,19 +356,18 @@ function LiveCounting() {
         } catch (err) {
           const msg = err instanceof Error ? err.message : "";
           if (msg === "busy") {
-            // Frame still running; wait briefly
+            // Frame still running
           } else if (msg === "no-frame") {
-            // Video element still warming up metadata on first ~500ms
             if (++errors >= 18) {
-              setError("Дүрс ирэхгүй байна. Камер эсвэл бичлэгээ шалгана уу.");
+              setError("Дүрс хүлээн авч чадсангүй. Камер эсвэл бичлэгийн файлаа нягтална уу.");
               setStatus("failed");
               break;
             }
           } else if (++errors >= VISION.MAX_CONSECUTIVE_ERRORS) {
             setError(
               http
-                ? "Colab сервертэй холбогдож чадсангүй. «Төхөөрөмж дээр (YOLO26n)» горим руу шилжих эсвэл ngrok хаягаа шалгана уу."
-                : "Төхөөрөмж дээрх AI загвар ачаалахад алдаа гарлаа. Хуудсаа дахин ачаална уу.",
+                ? "Colab сервертэй холбогдож чадсангүй. «Төхөөрөмж дээр (YOLO26n)» горим руу шилжих эсвэл серверийн хаягаа шалгана уу."
+                : "Төхөөрөмж дээрх хиймэл оюуны загварыг ачаалахад алдаа гарлаа. Хуудсаа дахин ачаална уу.",
             );
             setStatus("failed");
             break;
@@ -418,18 +428,31 @@ function LiveCounting() {
     setTick((t) => t + 1);
   };
 
+  const switchStreamKind = (nextKind: StreamInputKind) => {
+    setStatus("idle");
+    setError(null);
+    if (nextKind !== "camera") setCameraOn(false);
+    resetAllCounters();
+    setStreamKind(nextKind);
+  };
+
   const start = async () => {
     setError(null);
     if (url.trim()) {
+      if (urlErr) {
+        setAdvanced(true);
+        setError(urlErr);
+        return;
+      }
       localStorage.setItem(STORAGE_KEYS.inferenceUrl, url.trim());
     }
-    if (mode === "demo" && demoKind === "upload" && !file) {
-      setError("Тоолох бичлэгээ сонгоно уу.");
+    if (streamKind === "upload" && !file) {
+      setError("Тоолох бичлэгийн файлаа сонгоно уу.");
       return;
     }
     if (useServer && !hasUrl) {
       setAdvanced(true);
-      setError("Colab серверийн хаяг оруулаагүй байна. Хаяг оруулах эсвэл «Төхөөрөмж дээр (YOLO26n)» сонгоно уу.");
+      setError("Colab серверийн зөв хаяг оруулна уу, эсвэл «Төхөөрөмж дээр (YOLO26n)» хөдөлгүүрийг сонгоно уу.");
       return;
     }
 
@@ -440,13 +463,13 @@ function LiveCounting() {
       }
     }
 
-    if (mode === "camera" && !cameraOn) {
+    if (streamKind === "camera" && !cameraOn) {
       const ok = await enableCamera();
       if (!ok) return;
     }
 
     const v = stageRef.current?.video();
-    if (mode === "demo" && demoKind === "upload" && v) {
+    if (streamKind === "upload" && v) {
       if (v.ended || status === "completed") v.currentTime = 0;
       await v.play().catch(() => {});
     }
@@ -459,14 +482,21 @@ function LiveCounting() {
     setTick((t) => t + 1);
   };
 
+  const manualValidation = validateManualCount(manual);
+  const final = manualValidation.value !== null ? manualValidation.value : activeTotal;
+
   const handleSaveRecord = async () => {
     if (!user || saving || savedId) return;
+    if (manualValidation.error) {
+      setError(manualValidation.error);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
-      const finalCount = manual !== "" ? Math.max(0, Math.round(Number(manual))) : activeTotal;
+      const finalCount = final;
       const animals =
-        manual !== "" && finalCount !== activeTotal
+        manualValidation.value !== null && finalCount !== activeTotal
           ? [{ species: mergeBogMal ? BOG_MAL_LABEL : "Хонь", count: finalCount, confidence: "high" as const }]
           : groupedSpecies.entries.map(([species, count]) => ({
               species,
@@ -474,9 +504,10 @@ function LiveCounting() {
               confidence: "high" as const,
             }));
 
+      const cleanNotes = sanitizeNotes(notes).trim();
       const autoSummary =
-        notes.trim() ||
-        `Шууд тооллого (${effectiveCountMethod === "gate" ? "шугамаар" : "талбайгаар"}, ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}): ${finalCount} мал.`;
+        cleanNotes ||
+        `Камер/бичлэгийн тооллого (${effectiveCountMethod === "gate" ? "шугамаар" : "талбайгаар"}, ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}): ${finalCount} толгой мал.`;
 
       const id = await saveRecord(
         user.id,
@@ -494,26 +525,34 @@ function LiveCounting() {
     }
   };
 
-  const backToModes = () => {
+  const backToHome = () => {
     setStatus("idle");
-    setMode(null);
+    setCameraOn(false);
+    setWorkspaceOpen(false);
     setError(null);
     resetAllCounters();
   };
 
-  const final = manual !== "" ? Number(manual) : activeTotal;
-
-  if (!mode) return <ModeSelect onPick={setMode} />;
+  if (!workspaceOpen) {
+    return (
+      <HomeTwoChoices
+        onOpenStream={(initialKind) => {
+          setStreamKind(initialKind);
+          setWorkspaceOpen(true);
+        }}
+      />
+    );
+  }
 
   return (
     <main className="mx-auto max-w-3xl px-4 py-5 md:py-8">
       <header className="mb-4 flex items-center justify-between gap-3">
         <button
           type="button"
-          onClick={backToModes}
+          onClick={backToHome}
           className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
-          <ArrowLeft className="h-4 w-4" /> Буцах
+          <ArrowLeft className="h-4 w-4" /> Үндсэн сонголт
         </button>
         <div className="flex items-center gap-2">
           {!animated && (
@@ -538,47 +577,72 @@ function LiveCounting() {
         </div>
       </header>
 
-      {mode === "demo" && (
-        <div className="mb-3 flex gap-2">
-          <DemoTab
-            active={animated}
-            onClick={() => {
+      {/* Unified Camera + Video + Example Herd Source Tabs */}
+      <div className="mb-3 grid grid-cols-3 gap-2">
+        <button
+          type="button"
+          onClick={() => switchStreamKind("camera")}
+          className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors sm:text-sm ${
+            streamKind === "camera"
+              ? "border-primary bg-primary/10 text-primary"
+              : "bg-card text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Smartphone className="h-4 w-4 shrink-0" />
+          <span>Утасны камер</span>
+        </button>
+
+        <label
+          className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors sm:text-sm ${
+            streamKind === "upload"
+              ? "border-primary bg-primary/10 text-primary"
+              : "bg-card text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Upload className="h-4 w-4 shrink-0" />
+          <span className="truncate">{file ? file.name.slice(0, 14) : "Бичлэг оруулах"}</span>
+          <input
+            type="file"
+            accept="video/mp4,video/quicktime,video/webm,video/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (!f) return;
+              const vErr = validateVideoFile(f);
+              if (vErr) {
+                setError(vErr);
+                return;
+              }
               setStatus("idle");
+              setCameraOn(false);
+              setError(null);
               resetAllCounters();
-              setDemoKind("animated");
+              setFile(f);
+              setStreamKind("upload");
             }}
-            icon={Clapperboard}
-            label="Хөдөлгөөнт жишээ"
           />
-          <label
-            className={`flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-medium transition-colors ${
-              demoKind === "upload" ? "border-primary bg-primary/5 text-primary" : "bg-card text-muted-foreground"
-            }`}
-          >
-            <Upload className="h-4 w-4" /> {file ? file.name.slice(0, 20) : "Өөрийн бичлэг"}
-            <input
-              type="file"
-              accept="video/*"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) {
-                  setStatus("idle");
-                  resetAllCounters();
-                  setFile(f);
-                  setDemoKind("upload");
-                }
-              }}
-            />
-          </label>
-        </div>
-      )}
+        </label>
+
+        <button
+          type="button"
+          onClick={() => switchStreamKind("example")}
+          className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors sm:text-sm ${
+            streamKind === "example"
+              ? "border-primary bg-primary/10 text-primary"
+              : "bg-card text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Clapperboard className="h-4 w-4 shrink-0" />
+          <span>Жишээ сүрэг</span>
+        </button>
+      </div>
 
       {/* AI Engine Switcher for Real Camera & Uploaded Videos */}
       {!animated && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-3 py-2 shadow-xs">
           <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            <Cpu className="h-3.5 w-3.5 text-primary" /> Илрүүлэх хөдөлгүүр:
+            <Cpu className="h-3.5 w-3.5 text-primary" /> Боловсруулах хөдөлгүүр:
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -616,7 +680,7 @@ function LiveCounting() {
               ) : (
                 <WifiOff className="h-3.5 w-3.5 opacity-70" />
               )}
-              Colab сервер
+              Colab GPU сервер
             </button>
           </div>
         </div>
@@ -626,13 +690,19 @@ function LiveCounting() {
         <div className={`grid gap-4 ${dual ? "md:grid-cols-2" : ""}`}>
           <ObservationStage
             ref={stageRef}
-            title={mode === "camera" ? "Утасны камер" : animated ? "Жишээ сүрэг" : file?.name ?? "Бичлэг"}
+            title={
+              streamKind === "camera"
+                ? "Шууд камер"
+                : animated
+                  ? "Хангайн бэлчээр · Жишээ сүрэг"
+                  : file?.name ?? "Сонгосон бичлэг"
+            }
             source={source}
             demoWorld={animated ? world : null}
             detections={dets.primary}
             connected={running}
             onFlipCamera={
-              mode === "camera" && cameraOn
+              streamKind === "camera" && cameraOn
                 ? () => setFacing((f) => (f === "environment" ? "user" : "environment"))
                 : undefined
             }
@@ -644,7 +714,7 @@ function LiveCounting() {
           />
           {dual && animated && (
             <ObservationStage
-              title="Камер Б · туслах"
+              title="Камер Б · Туслах өнцөг"
               source={null}
               demoWorld={world}
               demoCamera="secondary"
@@ -656,7 +726,7 @@ function LiveCounting() {
           {dual && !animated && (
             <CameraFeed
               ref={secondaryRef}
-              title="Камер Б · туслах"
+              title="Камер Б · Туслах өнцөг"
               deviceId={camB}
               detections={dets.secondary}
               connected={running}
@@ -745,7 +815,7 @@ function LiveCounting() {
                   }`}
                 >
                   <ZoomIn className="h-3.5 w-3.5" />
-                  {wideScene === "on" ? "Холын сүрэг: 2×" : "Холын сүрэг"}
+                  {wideScene === "on" ? "Алсын сүрэг: 2×" : "Алсын сүрэг"}
                 </button>
               )}
               <button
@@ -764,33 +834,30 @@ function LiveCounting() {
           </div>
         )}
 
-        {/* Helpful auto-hint if animals cross opposite to the gate arrow */}
         {effectiveCountMethod === "gate" &&
           gateDirMode === "forward" &&
           gateEstimate.forward === 0 &&
           gateEstimate.reverse >= 2 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-medium text-foreground">
-              <span>
-                Сүрэг сумны эсрэг чиглэлд ({gateEstimate.reverse} мал) өнгөрч байна.
-              </span>
+              <span>Сүрэг сумны эсрэг чиглэлд ({gateEstimate.reverse} толгой) шилжиж байна.</span>
               <Button size="sm" variant="outline" className="h-7 text-xs" onClick={flipGateDirection}>
                 <ArrowLeftRight className="h-3.5 w-3.5" /> Чиглэл солих
               </Button>
             </div>
           )}
 
-        {mode === "camera" && !cameraOn && (
+        {streamKind === "camera" && !cameraOn && (
           <Button size="lg" className="h-14 w-full text-base" onClick={enableCamera}>
-            <Smartphone /> Камер асаах
+            <Camera /> Камер идэвхжүүлэх
           </Button>
         )}
-        {mode === "camera" && cameraOn && (
+        {streamKind === "camera" && cameraOn && (
           <p className="text-center text-xs text-muted-foreground">
-            Шар шугамын хоёр үзүүрийг чирж хаалга эсвэл малын замд тааруулна уу. Сумны дагуу өнгөрсөн мал бүр нэг удаа тоологдоно.
+            Шар шугамын хоёр үзүүрийг чирж хаалга эсвэл малын замд байрлуулна уу. Сумны дагуу өнгөрсөн мал бүр нэг удаа бүртгэгдэнэ.
           </p>
         )}
 
-        {mode === "demo" && demoKind === "upload" && file && (
+        {streamKind === "upload" && file && (
           <div className="flex items-center justify-center gap-2">
             <Button
               variant="outline"
@@ -826,9 +893,9 @@ function LiveCounting() {
                 size="lg"
                 className="h-14 flex-1 text-base"
                 onClick={start}
-                disabled={mode === "demo" && demoKind === "upload" && !file}
+                disabled={streamKind === "upload" && !file}
               >
-                <Play /> {status === "paused" ? "Үргэлжлүүлэх" : "Эхлүүлэх"}
+                <Play /> {status === "paused" ? "Үргэлжлүүлэх" : "Тооллого эхлүүлэх"}
               </Button>
             ) : (
               <Button
@@ -856,14 +923,14 @@ function LiveCounting() {
         ) : (
           <div className="rounded-2xl border bg-card p-5 shadow-soft">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-semibold">Тооллогын дүн</h2>
+              <h2 className="text-base font-semibold">Тооллогын нэгдсэн дүн</h2>
               <span className="rounded-full bg-secondary px-3 py-0.5 text-xs font-medium">
-                {effectiveCountMethod === "gate" ? "Шугамаар тоолсон" : "Талбайгаар тоолсон"}
+                {effectiveCountMethod === "gate" ? "Шугамаар бүртгэсэн" : "Талбайгаар бүртгэсэн"}
               </span>
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")} минут ажиглалаа.
-              {animated && " Энэ бол туршилтын мэдээлэл — бодит тооллого биш."}
+              Ажигласан хугацаа: {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")} минут.
+              {animated && " (Жишээ загварчлалын горим)"}
             </p>
             <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
               <div>
@@ -890,23 +957,40 @@ function LiveCounting() {
 
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="block text-sm font-medium">Тоог гараар засах</label>
+                <label htmlFor="manual-count" className="block text-sm font-medium">
+                  Тоог гараар баталгаажуулж засах
+                </label>
                 <Input
-                  type="number"
-                  min={0}
+                  id="manual-count"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={5}
                   className="mt-1.5 h-11 text-base"
                   placeholder={String(activeTotal)}
                   value={manual}
                   onChange={(e) => setManual(e.target.value)}
+                  aria-invalid={!!manualValidation.error}
                 />
+                {manualValidation.error && (
+                  <p className="mt-1 text-xs text-destructive">{manualValidation.error}</p>
+                )}
               </div>
               <div>
-                <label className="block text-sm font-medium">Тэмдэглэл</label>
+                <div className="flex items-center justify-between">
+                  <label htmlFor="live-notes" className="block text-sm font-medium">
+                    Тэмдэглэл
+                  </label>
+                  <span className="text-[11px] text-muted-foreground">
+                    {notes.length}/{LIMITS.MAX_NOTES_LEN}
+                  </span>
+                </div>
                 <Input
+                  id="live-notes"
+                  maxLength={LIMITS.MAX_NOTES_LEN}
                   className="mt-1.5 h-11 text-sm"
                   placeholder="Хашааны гарах хаалга, оройн тооллого..."
                   value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
+                  onChange={(e) => setNotes(sanitizeNotes(e.target.value))}
                 />
               </div>
             </div>
@@ -916,7 +1000,7 @@ function LiveCounting() {
                 {savedId ? (
                   <div className="flex items-center justify-between rounded-xl bg-emerald-500/15 px-4 py-3 text-sm font-medium text-emerald-800 dark:text-emerald-200">
                     <span className="flex items-center gap-2">
-                      <CheckCircle2 className="h-4 w-4" /> Бүртгэл амжилттай хадгалагдлаа!
+                      <CheckCircle2 className="h-4 w-4" /> Тооллогын бүртгэл амжилттай хадгалагдлаа.
                     </span>
                     <Link to="/account" className="underline">
                       Миний бүртгэл →
@@ -926,7 +1010,7 @@ function LiveCounting() {
                   <Button
                     size="lg"
                     className="h-12 w-full"
-                    disabled={saving || final <= 0}
+                    disabled={saving || final <= 0 || !!manualValidation.error}
                     onClick={handleSaveRecord}
                   >
                     {saving ? <Loader2 className="animate-spin" /> : <Save />}
@@ -937,7 +1021,7 @@ function LiveCounting() {
                     to="/auth"
                     className="flex h-11 w-full items-center justify-center rounded-xl border bg-secondary/50 text-sm font-medium hover:bg-secondary"
                   >
-                    Хадгалахын тулд нэвтрэх →
+                    Хадгалахын тулд системд нэвтрэх →
                   </Link>
                 )}
               </div>
@@ -952,7 +1036,7 @@ function LiveCounting() {
                 resetAllCounters();
               }}
             >
-              <RotateCcw /> Шинэ тооллого
+              <RotateCcw /> Шинэ тооллого эхлүүлэх
             </Button>
 
             {!animated && (
@@ -973,12 +1057,12 @@ function LiveCounting() {
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
                 <p className="text-sm opacity-75">
-                  {effectiveCountMethod === "gate" ? "Шугамаар өнгөрсөн мал" : "Тооцоолсон нийт тоо"}
+                  {effectiveCountMethod === "gate" ? "Шугамаар өнгөрсөн малын тоо" : "Бүртгэгдсэн нийт малын тоо"}
                 </p>
                 <p className="font-display text-5xl font-semibold tabular-nums">{activeTotal}</p>
                 {effectiveCountMethod === "gate" && (gateEstimate.forward > 0 || gateEstimate.reverse > 0) && (
                   <p className="mt-1 text-xs opacity-80">
-                    Сумны дагуу (→): {gateEstimate.forward} · Эсрэг (←): {gateEstimate.reverse}
+                    Сумны дагуу (→): {gateEstimate.forward} · Эсрэг чиглэл (←): {gateEstimate.reverse}
                   </p>
                 )}
               </div>
@@ -999,10 +1083,10 @@ function LiveCounting() {
             </div>
             <p className="mt-2 text-xs opacity-70">
               {animated
-                ? "Туршилтын мэдээлэл — шар шугамыг чирж эсвэл чиглэлийг сольж туршаарай"
+                ? "Хангайн бэлчээрийн жишээ загварчлал — тоолох шугамыг чирж эсвэл чиглэлийг сольж туршина уу."
                 : effectiveCountMethod === "gate"
-                  ? "Шугам давсан мал бүр нэг удаа тоологдож, ногоон (✓) хүрээтэй болно"
-                  : "Талбайд харагдсан давхардалгүй малын тоо"}
+                  ? "Тоолох шугам давсан мал бүр нэг удаа бүртгэгдэж, ногоон (✓) тэмдэглэгээтэй болно."
+                  : "Ажиглалтын талбайд илэрсэн давхардалгүй малын тоо."}
             </p>
           </div>
         )}
@@ -1048,7 +1132,7 @@ function LiveCounting() {
             onClick={() => setAdvanced((a) => !a)}
           >
             <span className="flex items-center gap-2">
-              <Settings2 className="h-4 w-4" /> Нарийн тохиргоо
+              <Settings2 className="h-4 w-4" /> Нэмэлт тохиргоо
             </span>
             <ChevronDown className={`h-4 w-4 transition-transform ${advanced ? "rotate-180" : ""}`} />
           </button>
@@ -1056,7 +1140,9 @@ function LiveCounting() {
             <div className="space-y-4 border-t p-4">
               <div>
                 <div className="flex items-center justify-between">
-                  <label className="text-sm font-medium">Colab GPU серверийн хаяг (заавал биш)</label>
+                  <label htmlFor="colab-url" className="text-sm font-medium">
+                    Colab GPU серверийн хаяг (заавал биш)
+                  </label>
                   {hasUrl && (
                     <button
                       type="button"
@@ -1067,24 +1153,30 @@ function LiveCounting() {
                       {svcCheck === "checking"
                         ? "Шалгаж байна…"
                         : svcCheck === "ok"
-                          ? "✓ Холбогдсон"
+                          ? "✓ Холболт баталгаажсан"
                           : "Холболт шалгах"}
                     </button>
                   )}
                 </div>
                 <Input
+                  id="colab-url"
                   className="mt-1.5 h-11"
                   placeholder="https://xxxx.ngrok-free.dev"
                   value={url}
                   disabled={running}
                   onChange={(e) => setUrl(e.target.value)}
+                  aria-invalid={!!urlErr}
                 />
-                <p className="mt-1.5 text-xs text-muted-foreground">
-                  Сервергүй үед «Төхөөрөмж дээр (YOLO26n)» хөдөлгүүр интернэт/Colab шаардахгүй шууд хөтөч дээр ажиллана.
-                </p>
+                {urlErr ? (
+                  <p className="mt-1 text-xs text-destructive">{urlErr}</p>
+                ) : (
+                  <p className="mt-1.5 text-xs text-muted-foreground">
+                    Сервергүй үед «Төхөөрөмж дээр (YOLO26n)» хөдөлгүүр шууд хөтөч дээр бие даан ажиллана.
+                  </p>
+                )}
               </div>
 
-              {mode === "camera" && devices.length > 0 && (
+              {streamKind === "camera" && devices.length > 0 && (
                 <div>
                   <label className="text-sm font-medium">Хоёр дахь камер (заавал биш)</label>
                   <select
@@ -1103,10 +1195,10 @@ function LiveCounting() {
                   {camB && (
                     <div className="mt-3 flex flex-wrap items-center gap-3">
                       <Button variant="outline" size="sm" disabled={running} onClick={() => setCalibrating(true)}>
-                        <Crosshair /> {calibration ? "Дахин тааруулах" : "Хоёр камерыг тааруулах"}
+                        <Crosshair /> {calibration ? "Дахин тохируулах" : "Хоёр камерыг тохируулах"}
                       </Button>
                       <span className="text-xs text-muted-foreground">
-                        {calibration ? "Тааруулсан" : "Тааруулаагүй"}
+                        {calibration ? "Тохируулсан" : "Тохируулаагүй"}
                       </span>
                     </div>
                   )}
@@ -1122,7 +1214,7 @@ function LiveCounting() {
                     disabled={running}
                     onChange={(e) => setSimDual(e.target.checked)}
                   />
-                  Хоёр камерын жишээ (нэг мал нөгөөгийнхөө ард нуугдана)
+                  Хоёр камерын тулгалтын жишээ (халхлагдсан малыг хоёр өнцгөөс нэгтгэн тоолно)
                 </label>
               )}
 
@@ -1144,7 +1236,7 @@ function LiveCounting() {
               )}
 
               <p className="text-xs text-muted-foreground">
-                Хурд: {stats.fps.toFixed(1)} кадр/с · Хариу: {Math.round(stats.latency)} мс · Одоо харагдаж буй:{" "}
+                Хурд: {stats.fps.toFixed(1)} кадр/с · Боловсруулалт: {Math.round(stats.latency)} мс · Идэвхтэй дүрсэд:{" "}
                 {effectiveCountMethod === "gate"
                   ? gateCounter.current.inFrame()
                   : counter.current.inFrame("primary") + (dual ? counter.current.inFrame("secondary") : 0)}
@@ -1157,73 +1249,71 @@ function LiveCounting() {
   );
 }
 
-function ModeSelect({ onPick }: { onPick: (m: Mode) => void }) {
+/**
+ * Primary two-option dashboard:
+ * 1) Unified Camera & Video Stream Counting
+ * 2) High-Resolution Photograph Counting (/photo)
+ */
+function HomeTwoChoices({ onOpenStream }: { onOpenStream: (initial: StreamInputKind) => void }) {
   return (
-    <main className="mx-auto max-w-3xl px-4 py-10 md:py-16">
-      <header className="mb-8 text-center">
-        <p className="text-sm font-semibold uppercase tracking-widest text-accent">HerdVision</p>
-        <h1 className="mt-2 text-3xl font-semibold md:text-4xl">Малаа тоолъё</h1>
-        <p className="mt-2 text-muted-foreground">Камер, бичлэг эсвэл зургаар давхардалгүй тоолоорой</p>
+    <main className="mx-auto max-w-4xl px-4 py-10 md:py-16">
+      <header className="mb-10 text-center">
+        <p className="text-xs font-semibold uppercase tracking-widest text-accent">HerdVision</p>
+        <h1 className="mt-2 text-3xl font-semibold tracking-tight md:text-4xl">
+          Малын тоо толгойн ухаалаг бүртгэлийн систем
+        </h1>
+        <p className="mx-auto mt-2.5 max-w-xl text-sm text-muted-foreground md:text-base">
+          Тооллого хийх горимоо сонгоно уу. Бодит цагийн камер, бичлэг эсвэл өндөр нягтралтай гэрэл зургаас мал сүргийг давхардалгүй тоолж бүртгэнэ.
+        </p>
       </header>
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <button
-          type="button"
-          onClick={() => onPick("camera")}
-          className="group rounded-2xl border bg-card p-6 text-left shadow-soft transition-colors hover:border-primary"
-        >
-          <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
-            <Smartphone className="h-6 w-6" />
-          </span>
-          <h2 className="mt-4 text-lg font-semibold">Утсаар шууд тоолох</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Камераа хашааны хаалга эсвэл малын зам руу чиглүүлж, шугамаар өнгөрөх малыг шууд тоолно.
-          </p>
-        </button>
-        <button
-          type="button"
-          onClick={() => onPick("demo")}
-          className="group rounded-2xl border bg-card p-6 text-left shadow-soft transition-colors hover:border-primary"
-        >
-          <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-accent/20 text-accent-foreground">
-            <Clapperboard className="h-6 w-6" />
-          </span>
-          <h2 className="mt-4 text-lg font-semibold">Бичлэгээс тоолох</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Утсан дээрх сүргийн бичлэгээ оруулж эсвэл хөдөлгөөнт жишээгээр шугамын тооллогыг шалгана.
-          </p>
-        </button>
-      </div>
+      <div className="grid gap-5 sm:grid-cols-2">
+        {/* Option 1: Unified Camera + Video */}
+        <div className="flex flex-col justify-between rounded-2xl border bg-card p-6 shadow-soft transition-colors hover:border-primary/60">
+          <div>
+            <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
+              <Camera className="h-6 w-6" />
+            </span>
+            <h2 className="mt-4 text-xl font-semibold">Камер болон бичлэгээр тоолох</h2>
+            <p className="mt-2 text-sm text-muted-foreground leading-relaxed">
+              Утасны камераар шууд ажиглах, утсан дээрх бичлэг оруулах эсвэл жишээ сүргийн хөдөлгөөн дээр тоолох шугамаар давхардалгүй тоолно.
+            </p>
+          </div>
 
-      <p className="mt-8 text-center text-sm">
-        <Link to="/photo" className="inline-flex items-center gap-1.5 font-medium text-primary hover:underline">
-          <ImagePlus className="h-4 w-4" /> Эсвэл зураг дээр тоолох (100+ өтгөн сүрэг)
+          <div className="mt-6 flex flex-wrap gap-2">
+            <Button className="flex-1" onClick={() => onOpenStream("camera")}>
+              <Smartphone className="h-4 w-4" /> Камер / Бичлэг нээх
+            </Button>
+            <Button variant="outline" onClick={() => onOpenStream("example")}>
+              <Clapperboard className="h-4 w-4" /> Жишээ үзэх
+            </Button>
+          </div>
+        </div>
+
+        {/* Option 2: Count by Picture */}
+        <Link
+          to="/photo"
+          className="group flex flex-col justify-between rounded-2xl border bg-card p-6 shadow-soft transition-colors hover:border-primary/60"
+        >
+          <div>
+            <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-accent/20 text-accent-foreground">
+              <ImagePlus className="h-6 w-6" />
+            </span>
+            <h2 className="mt-4 text-xl font-semibold group-hover:text-primary transition-colors">
+              Гэрэл зургаар тоолох
+            </h2>
+            <p className="mt-2 text-sm text-muted-foreground leading-relaxed">
+              Бэлчээр болон алсын уулын энгэрт тархсан өтгөн сүргийн гэрэл зургийг олон давхаргат томруулалтаар нарийвчлан тоолж, мал тус бүрийг зүсээр бүртгэнэ.
+            </p>
+          </div>
+
+          <div className="mt-6">
+            <span className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity group-hover:opacity-90">
+              <ImagePlus className="h-4 w-4" /> Зураг оруулж тоолох
+            </span>
+          </div>
         </Link>
-      </p>
+      </div>
     </main>
-  );
-}
-
-function DemoTab({
-  active,
-  onClick,
-  icon: Icon,
-  label,
-}: {
-  active: boolean;
-  onClick: () => void;
-  icon: typeof Clapperboard;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`flex flex-1 items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-medium transition-colors ${
-        active ? "border-primary bg-primary/5 text-primary" : "bg-card text-muted-foreground"
-      }`}
-    >
-      <Icon className="h-4 w-4" /> {label}
-    </button>
   );
 }

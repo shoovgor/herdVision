@@ -513,8 +513,8 @@ function loadHtmlImage(source: File | Blob | string | HTMLImageElement): Promise
 }
 
 /**
- * High-recall offline photo counting using YOLO11n in the browser:
- * Runs 1 full-frame pass + 2x2 overlapping tiles with seam-aware IoA merge and dog/person veto.
+ * High-recall offline photo counting using YOLO26n in the browser:
+ * Runs 1 full-frame pass + 2x2 overlapping tiles + adaptive 4x3 & 6x3 deep grids for distant hillside herds.
  */
 export async function detectPhotoWithYoloInBrowser(
   source: File | Blob | string | HTMLImageElement,
@@ -525,29 +525,22 @@ export async function detectPhotoWithYoloInBrowser(
   if (!w || !h) return [];
 
   const rt = await loadRuntime();
-  const full = await runSingleCrop(rt, img, 0, 0, w, h, 0.22);
+  const full = await runSingleCrop(rt, img, 0, 0, w, h, 0.18);
   const candidates: Detection[] = [...full.livestock];
   const vetoes: VetoBox[] = [...full.vetoes];
-  const refBoxes = candidates.map((c) => c.bbox);
-
-  // 2x2 overlapping tiles (25% overlap) so distant small sheep/goats resolve sharply offline too
-  const ov = 0.25;
-  const xs: [number, number][] = [
-    [0, Math.round(w * (0.5 + ov * 0.5))],
-    [Math.round(w * (0.5 - ov * 0.5)), w],
-  ];
-  const ys: [number, number][] = [
-    [0, Math.round(h * (0.5 + ov * 0.5))],
-    [Math.round(h * (0.5 - ov * 0.5)), h],
-  ];
   const seamMargin = 0.03;
 
-  for (const [x0, x1] of xs) {
-    for (const [y0, y1] of ys) {
+  const runTileGrid = async (
+    rects: [number, number, number, number][],
+    tileConf: number,
+    maxRelArea = 1.0,
+  ) => {
+    const refBoxes = candidates.map((c) => c.bbox);
+    for (const [x0, y0, x1, y1] of rects) {
       const tw = x1 - x0;
       const th = y1 - y0;
       if (tw < 64 || th < 64) continue;
-      const tileRes = await runSingleCrop(rt, img, x0, y0, tw, th, 0.28);
+      const tileRes = await runSingleCrop(rt, img, x0, y0, tw, th, tileConf);
 
       for (const v of tileRes.vetoes) {
         vetoes.push({
@@ -575,6 +568,9 @@ export async function detectPhotoWithYoloInBrowser(
           (y0 + d.bbox[3] * th) / h,
         ];
 
+        const relArea = (gbox[2] - gbox[0]) * (gbox[3] - gbox[1]);
+        if (relArea > maxRelArea) continue;
+
         let maxIoa = 0;
         let maxIou = 0;
         let peeksAbove = false;
@@ -594,9 +590,79 @@ export async function detectPhotoWithYoloInBrowser(
         candidates.push({ ...d, bbox: gbox });
       }
     }
+  };
+
+  // Pass 2: 2x2 overlapping tiles (25% overlap)
+  const ov = 0.25;
+  const xs2: [number, number][] = [
+    [0, Math.round(w * (0.5 + ov * 0.5))],
+    [Math.round(w * (0.5 - ov * 0.5)), w],
+  ];
+  const ys2: [number, number][] = [
+    [0, Math.round(h * (0.5 + ov * 0.5))],
+    [Math.round(h * (0.5 - ov * 0.5)), h],
+  ];
+  await runTileGrid(
+    xs2.flatMap(([x0, x1]) => ys2.map(([y0, y1]): [number, number, number, number] => [x0, y0, x1, y1])),
+    0.18,
+  );
+
+  const medianBoxArea = (items: Detection[]): number => {
+    if (items.length === 0) return 1;
+    const areas = items
+      .map((c) => (c.bbox[2] - c.bbox[0]) * (c.bbox[3] - c.bbox[1]))
+      .sort((a, b) => a - b);
+    return areas[Math.floor(areas.length / 2)] ?? 1;
+  };
+
+  let medArea = medianBoxArea(candidates);
+
+  // Pass 3: 4x3 deep overlapping grid for dense or distant herds
+  if (candidates.length >= 12 || (candidates.length >= 3 && medArea < 0.008)) {
+    const cols4: [number, number][] = [
+      [0, Math.round(w * 0.32)],
+      [Math.round(w * 0.22), Math.round(w * 0.55)],
+      [Math.round(w * 0.45), Math.round(w * 0.78)],
+      [Math.round(w * 0.68), w],
+    ];
+    const rows3: [number, number][] = [
+      [0, Math.round(h * 0.42)],
+      [Math.round(h * 0.29), Math.round(h * 0.71)],
+      [Math.round(h * 0.58), h],
+    ];
+    await runTileGrid(
+      cols4.flatMap(([x0, x1]) => rows3.map(([y0, y1]): [number, number, number, number] => [x0, y0, x1, y1])),
+      0.16,
+      0.035,
+    );
+
+    // Pass 4: 6x3 ultra-deep hillside micro-grid when animals are tiny specks (<0.38% frame area)
+    medArea = medianBoxArea(candidates);
+    if (medArea < 0.0038 || (candidates.length >= 40 && medArea < 0.006)) {
+      const cols6: [number, number][] = [
+        [0, Math.round(w * 0.23)],
+        [Math.round(w * 0.15), Math.round(w * 0.38)],
+        [Math.round(w * 0.31), Math.round(w * 0.54)],
+        [Math.round(w * 0.47), Math.round(w * 0.7)],
+        [Math.round(w * 0.63), Math.round(w * 0.86)],
+        [Math.round(w * 0.77), w],
+      ];
+      const rowsHill: [number, number][] = [
+        [Math.round(h * 0.14), Math.round(h * 0.46)],
+        [Math.round(h * 0.36), Math.round(h * 0.68)],
+        [Math.round(h * 0.58), Math.round(h * 0.92)],
+      ];
+      await runTileGrid(
+        cols6.flatMap(([x0, x1]) =>
+          rowsHill.map(([y0, y1]): [number, number, number, number] => [x0, y0, x1, y1]),
+        ),
+        0.14,
+        0.012,
+      );
+    }
   }
 
-  const merged = dedupDetections(vetoNonLivestock(candidates, vetoes), 0.54);
+  const merged = dedupDetections(vetoNonLivestock(candidates, vetoes), 0.52);
   return merged.map((d, idx) => ({
     ...d,
     trackId: idx + 1,

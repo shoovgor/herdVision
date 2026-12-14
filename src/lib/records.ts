@@ -5,7 +5,47 @@ export type HerderProfile = {
   name: string;
   region: string;
   phone: string;
+  avatarUrl?: string | undefined;
 };
+
+export const PRESET_AVATARS = [
+  { id: "herder", url: "/avatars/herder.jpg", label: "Малчин" },
+  { id: "horse", url: "/avatars/horse.jpg", label: "Адуун сүрэг" },
+  { id: "camel", url: "/avatars/camel.jpg", label: "Тэмээн сүрэг" },
+  { id: "ger", url: "/avatars/ger.jpg", label: "Монгол гэр" },
+] as const;
+
+const LOCAL_AVATAR_PREFIX = "herdvision.avatar.";
+
+export function defaultAvatarForUser(uid: string): string {
+  let hash = 0;
+  for (let i = 0; i < uid.length; i++) {
+    hash = (hash * 31 + uid.charCodeAt(i)) >>> 0;
+  }
+  const picked = PRESET_AVATARS[hash % PRESET_AVATARS.length];
+  return picked ? picked.url : "/avatars/herder.jpg";
+}
+
+export function resolveUserAvatar(
+  uid: string | null | undefined,
+  profileAvatar?: string | null,
+  userMetadata?: Record<string, unknown> | null,
+): string {
+  if (profileAvatar && profileAvatar.trim()) return profileAvatar.trim();
+  const metaCustom = userMetadata?.["herdvision_avatar"];
+  if (typeof metaCustom === "string" && metaCustom.trim()) return metaCustom.trim();
+  if (typeof window !== "undefined" && uid) {
+    try {
+      const cached = localStorage.getItem(LOCAL_AVATAR_PREFIX + uid);
+      if (cached && cached.trim()) return cached.trim();
+    } catch {
+      /* ignore */
+    }
+  }
+  const oauthPic = userMetadata?.["avatar_url"] ?? userMetadata?.["picture"];
+  if (typeof oauthPic === "string" && oauthPic.trim()) return oauthPic.trim();
+  return uid ? defaultAvatarForUser(uid) : "/avatars/herder.jpg";
+}
 
 export type PastureRecord = {
   id: string;
@@ -19,26 +59,72 @@ export type PastureRecord = {
 export async function loadProfile(uid: string): Promise<HerderProfile | null> {
   const { data, error } = await supabase
     .from("profiles")
-    .select("name, region, phone")
+    .select("*")
     .eq("id", uid)
     .maybeSingle();
 
-  if (error || !data) return null;
+  let localAvatar = "";
+  if (typeof window !== "undefined") {
+    try {
+      localAvatar = localStorage.getItem(LOCAL_AVATAR_PREFIX + uid) ?? "";
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (error || !data) {
+    return localAvatar ? { name: "", region: "", phone: "", avatarUrl: localAvatar } : null;
+  }
+  const row = data as Record<string, unknown>;
+  const dbAvatar = typeof row["avatar_url"] === "string" ? row["avatar_url"] : "";
   return {
-    name: data.name ?? "",
-    region: data.region ?? "",
-    phone: data.phone ?? "",
+    name: typeof row["name"] === "string" ? row["name"] : "",
+    region: typeof row["region"] === "string" ? row["region"] : "",
+    phone: typeof row["phone"] === "string" ? row["phone"] : "",
+    avatarUrl: dbAvatar || localAvatar || undefined,
   };
 }
 
 export async function saveProfile(uid: string, profile: HerderProfile): Promise<void> {
-  const { error } = await supabase.from("profiles").upsert({
+  const avatar = profile.avatarUrl?.trim() ?? "";
+  if (typeof window !== "undefined" && avatar) {
+    try {
+      localStorage.setItem(LOCAL_AVATAR_PREFIX + uid, avatar);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const basePayload = {
     id: uid,
     name: profile.name,
     region: profile.region,
     phone: profile.phone,
     updated_at: new Date().toISOString(),
-  });
+  };
+
+  if (avatar) {
+    const withAvatar = await supabase.from("profiles").upsert({
+      ...basePayload,
+      avatar_url: avatar,
+    });
+    if (!withAvatar.error) {
+      // Also mirror short preset URLs into auth user_metadata for instant header display
+      if (avatar.length < 300) {
+        void supabase.auth.updateUser({ data: { herdvision_avatar: avatar } }).catch(() => {});
+      }
+      return;
+    }
+    // Fallback if avatar_url column has not been migrated yet
+    if (!/avatar_url|column|schema cache/i.test(withAvatar.error.message)) {
+      throw withAvatar.error;
+    }
+    if (avatar.length < 300) {
+      await supabase.auth.updateUser({ data: { herdvision_avatar: avatar } }).catch(() => {});
+    }
+  }
+
+  const { error } = await supabase.from("profiles").upsert(basePayload);
   if (error) throw error;
 }
 

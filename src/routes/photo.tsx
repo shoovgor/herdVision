@@ -32,6 +32,7 @@ import { Input } from "@/components/ui/input";
 import { HerdReIdPanel } from "@/components/HerdReIdPanel";
 import { useHerder } from "@/hooks/useHerder";
 import { formatSupabaseError, saveRecord } from "@/lib/records";
+import { LIMITS, sanitizeNotes, validateServiceUrl } from "@/lib/validation";
 import { PHOTO, normalizeResult, validatePhoto, type PastureResult } from "@/lib/pasture/schema";
 import { HttpInferenceClient, normalizeServiceUrl } from "@/lib/vision/client";
 import { detectPastureAnimalsInBrowser } from "@/lib/vision/browserDetector";
@@ -66,18 +67,18 @@ type BoxMode = "dots" | "compact" | "labels" | "hidden";
 
 const SPECIES_OPTIONS_MERGED = [
   { key: BOG_MAL_LABEL, label: "Бог мал (Хонь, ямаа)" },
-  { key: "Адуу", label: "Адуу (Horse)" },
-  { key: "Үхэр", label: "Үхэр (Cattle)" },
-  { key: "Тэмээ", label: "Тэмээ (Camel)" },
+  { key: "Адуу", label: "Адуу" },
+  { key: "Үхэр", label: "Үхэр" },
+  { key: "Тэмээ", label: "Тэмээ" },
   { key: "Тодорхойгүй мал", label: "Тодорхойгүй мал" },
 ] as const;
 
 const SPECIES_OPTIONS_SPLIT = [
-  { key: "Адуу", label: "Адуу (Horse)" },
-  { key: "Үхэр", label: "Үхэр (Cattle)" },
-  { key: "Хонь", label: "Хонь (Sheep)" },
-  { key: "Ямаа", label: "Ямаа (Goat)" },
-  { key: "Тэмээ", label: "Тэмээ (Camel)" },
+  { key: "Адуу", label: "Адуу" },
+  { key: "Үхэр", label: "Үхэр" },
+  { key: "Хонь", label: "Хонь" },
+  { key: "Ямаа", label: "Ямаа" },
+  { key: "Тэмээ", label: "Тэмээ" },
   { key: "Тодорхойгүй мал", label: "Тодорхойгүй мал" },
 ] as const;
 
@@ -86,10 +87,10 @@ type SpeciesCount = { species: string; count: number; confidence: "high" | "medi
 export const Route = createFileRoute("/photo")({
   head: () => ({
     meta: [
-      { title: "Зургаар тоолох — HerdVision" },
-      { name: "description", content: "Бэлчээрийн зурагт харагдаж буй малын төрөл, тоог гараар бүртгэх." },
-      { property: "og:title", content: "Зургаар тоолох — HerdVision" },
-      { property: "og:description", content: "Бэлчээрийн зурагт харагдаж буй малын төрөл, ойролцоо тоо." },
+      { title: "Гэрэл зургаар тоолох — HerdVision" },
+      { name: "description", content: "Бэлчээрийн гэрэл зургаас мал сүргийн төрөл, тоо толгойг нарийвчлан тоолж бүртгэх." },
+      { property: "og:title", content: "Гэрэл зургаар тоолох — HerdVision" },
+      { property: "og:description", content: "Бэлчээрийн гэрэл зургаас мал сүргийн тоо толгойг тоолж бүртгэх." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -207,13 +208,21 @@ function PhotoCounting() {
       return;
     }
 
-    // Mega-flocks (50+ animals) have tiny distant ridge animals scoring 25-34%; close-up herds stay crisp at 35%
-    const isLargeFlock = cleaned.filter((d) => d.confidence >= 0.25).length >= 50;
-    const autoThreshold = isLargeFlock ? 0.25 : 0.35;
+    // Adaptive confidence threshold:
+    // - Distant hillside / aerial micro-herds (median box < 0.38% area) score 15-30% -> auto 15% + dots
+    // - Dense flocks (40+ animals) -> auto 22% + dots
+    // - Close-up herds -> crisp 32%
+    const sortedAreas = cleaned
+      .map((d) => Math.abs(d.bbox[2] - d.bbox[0]) * Math.abs(d.bbox[3] - d.bbox[1]))
+      .sort((a, b) => a - b);
+    const medianArea = sortedAreas[Math.floor(sortedAreas.length / 2)] ?? 1;
+    const isAerialMicroHerd = medianArea < 0.0038;
+    const isLargeFlock = cleaned.filter((d) => d.confidence >= 0.22).length >= 40;
+    const autoThreshold = isAerialMicroHerd ? 0.15 : isLargeFlock ? 0.22 : 0.32;
     setMinConf(autoThreshold);
 
     const active = cleaned.filter((d) => d.confidence >= autoThreshold);
-    if (active.length >= 18) {
+    if (active.length >= 18 || isAerialMicroHerd) {
       setBoxMode("dots");
     } else if (boxMode === "hidden") {
       setBoxMode("compact");
@@ -285,7 +294,7 @@ function PhotoCounting() {
       const img = new Image();
       img.onload = () => {
         URL.revokeObjectURL(url);
-        const maxSide = 2048;
+        const maxSide = 2880;
         let w = img.naturalWidth || img.width;
         let h = img.naturalHeight || img.height;
         if (!w || !h) {
@@ -306,7 +315,7 @@ function PhotoCounting() {
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
-        canvas.toBlob((blob) => resolve(blob ?? srcFile), "image/jpeg", 0.9);
+        canvas.toBlob((blob) => resolve(blob ?? srcFile), "image/jpeg", 0.92);
       };
       img.onerror = () => {
         URL.revokeObjectURL(url);
@@ -328,7 +337,12 @@ function PhotoCounting() {
       if (useYolo) {
         if (!cleanUrl) {
           setShowConfig(true);
-          throw new Error("YOLO үйлчилгээний хаяг (Cloudflare/ngrok) оруулаагүй байна. Доорх талбарт оруулна уу.");
+          throw new Error("YOLO үйлчилгээний хаяг оруулаагүй байна. Доорх тохиргооны хэсэгт оруулна уу.");
+        }
+        const urlValidationErr = validateServiceUrl(cleanUrl);
+        if (urlValidationErr) {
+          setShowConfig(true);
+          throw new Error(urlValidationErr);
         }
         localStorage.setItem(STORAGE_KEYS.inferenceUrl, cleanUrl);
         const client = new HttpInferenceClient(cleanUrl);
@@ -396,14 +410,19 @@ function PhotoCounting() {
 
   function updateCount(species: string, delta: number) {
     setEntries((prev) =>
-      prev.map((e) => (e.species === species ? { ...e, count: Math.max(0, e.count + delta) } : e)),
+      prev.map((e) =>
+        e.species === species
+          ? { ...e, count: Math.min(LIMITS.MAX_ANIMAL_COUNT, Math.max(0, e.count + delta)) }
+          : e,
+      ),
     );
   }
 
   function setCount(species: string, value: number) {
-    setEntries((prev) =>
-      prev.map((e) => (e.species === species ? { ...e, count: Math.max(0, value) } : e)),
-    );
+    const safe = Number.isFinite(value)
+      ? Math.min(LIMITS.MAX_ANIMAL_COUNT, Math.max(0, Math.round(value)))
+      : 0;
+    setEntries((prev) => prev.map((e) => (e.species === species ? { ...e, count: safe } : e)));
   }
 
   function setConfidence(species: string, confidence: "high" | "medium" | "low") {
@@ -607,7 +626,18 @@ function PhotoCounting() {
                     className={`block select-none ${
                       zoomed ? "w-full h-auto" : "max-h-[560px] max-w-full h-auto w-auto"
                     }`}
-                    onLoad={() => setPhotoLoaded((n) => n + 1)}
+                    onLoad={(ev) => {
+                      const el = ev.currentTarget;
+                      if (
+                        el.naturalWidth < LIMITS.MIN_IMAGE_DIMENSION ||
+                        el.naturalHeight < LIMITS.MIN_IMAGE_DIMENSION
+                      ) {
+                        setFile(null);
+                        setError("Зургийн нягтрал хэт бага байна (хамгийн багадаа 80×80 пиксел байх шаардлагатай).");
+                        return;
+                      }
+                      setPhotoLoaded((n) => n + 1);
+                    }}
                     onError={() => {
                       setFile(null);
                       setError("Зургийг нээж чадсангүй. Өөр зураг сонгоно уу.");
@@ -1162,13 +1192,22 @@ function PhotoCounting() {
                 </div>
               )}
               <div className="mb-4">
-                <label className="text-sm font-medium">Тэмдэглэл</label>
+                <div className="flex items-center justify-between">
+                  <label htmlFor="photo-notes" className="text-sm font-medium">
+                    Тэмдэглэл
+                  </label>
+                  <span className="text-[11px] text-muted-foreground">
+                    {notes.length}/{LIMITS.MAX_NOTES_LEN}
+                  </span>
+                </div>
                 <textarea
+                  id="photo-notes"
+                  maxLength={LIMITS.MAX_NOTES_LEN}
                   className="mt-1.5 w-full rounded-md border bg-background px-3 py-2 text-sm"
                   rows={2}
-                  placeholder="Цаг агаар, газрын нөхцөл гэх мэт..."
+                  placeholder="Цаг агаар, бэлчээрийн байршил, тэмдэглэл..."
                   value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
+                  onChange={(e) => setNotes(sanitizeNotes(e.target.value))}
                 />
               </div>
               {entries.length > 0 && (

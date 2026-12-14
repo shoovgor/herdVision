@@ -1,7 +1,8 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   AlertTriangle,
+  Camera,
   Check,
   CheckCircle2,
   Fingerprint,
@@ -10,6 +11,7 @@ import {
   LoaderCircle,
   LogOut,
   Pencil,
+  ShieldCheck,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -25,22 +27,33 @@ import {
   type RegisteredAnimal,
 } from "@/lib/herdAnimals";
 import {
+  compressToDataUrl,
   deleteRecord,
   formatSupabaseError,
   listRecords,
+  PRESET_AVATARS,
+  resolveUserAvatar,
   saveProfile,
+  uploadPasturePhoto,
   type PastureRecord,
 } from "@/lib/records";
+import {
+  LIMITS,
+  validateAnimalTag,
+  validateHerderName,
+  validateMongolianPhone,
+  validateRegion,
+} from "@/lib/validation";
 import { SPECIES_LABEL, SPECIES_LIST } from "@/lib/vision/constants";
 import type { Species } from "@/lib/vision/types";
 
 export const Route = createFileRoute("/account")({
   head: () => ({
     meta: [
-      { title: "Миний бүртгэл — HerdVision" },
-      { name: "description", content: "Малчны профайл, мал тус бүрийн зүсний бүртгэл болон бэлчээрийн тэмдэглэлүүд." },
-      { property: "og:title", content: "Миний бүртгэл — HerdVision" },
-      { property: "og:description", content: "Мал тус бүрийн бүртгэл, дутуу малын сэрэмжлүүлэг ба тоо толгойн тэмдэглэл." },
+      { title: "Хэрэглэгчийн бүртгэл — HerdVision" },
+      { name: "description", content: "Малчны хувийн мэдээлэл, мал тус бүрийн зүсний бүртгэл болон тооллогын түүх." },
+      { property: "og:title", content: "Хэрэглэгчийн бүртгэл — HerdVision" },
+      { property: "og:description", content: "Мал тус бүрийн бүртгэл, дутуу малын сэрэмжлүүлэг ба тооллогын түүх." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],
@@ -53,8 +66,12 @@ type AnimalFilter = "all" | "missing" | Species;
 function AccountPage() {
   const { user, profile, loading, refreshProfile, signOut } = useHerder();
   const navigate = useNavigate();
-  const [form, setForm] = useState({ name: "", region: "", phone: "" });
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+
+  const [form, setForm] = useState({ name: "", region: "", phone: "", avatarUrl: "" });
+  const [touched, setTouched] = useState<{ name?: boolean; region?: boolean; phone?: boolean }>({});
   const [saving, setSaving] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [records, setRecords] = useState<PastureRecord[] | null>(null);
   const [recordsError, setRecordsError] = useState<string | null>(null);
@@ -78,6 +95,7 @@ function AccountPage() {
         name: profile?.name || metaName,
         region: profile?.region ?? "",
         phone: profile?.phone ?? "",
+        avatarUrl: resolveUserAvatar(user.id, profile?.avatarUrl, meta),
       });
     }
   }, [user, profile]);
@@ -103,7 +121,6 @@ function AccountPage() {
     return computeCountDropAlert(latestRecord.animals, previousRecord);
   }, [latestRecord, previousRecord]);
 
-  // Registered animals whose `lastSeenAt` is older than the herder's most recent saved count session
   const unseenSinceLatestIds = useMemo(() => {
     const s = new Set<string>();
     if (!animals || !latestRecord) return s;
@@ -131,18 +148,62 @@ function AccountPage() {
     );
   }
 
+  const nameErr = validateHerderName(form.name);
+  const regionErr = validateRegion(form.region);
+  const phoneCheck = validateMongolianPhone(form.phone);
+
+  const handleAvatarUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setMsg({ ok: false, text: "Зөвхөн зургийн файл (JPG, PNG, WebP) сонгоно уу." });
+      return;
+    }
+    if (file.size > LIMITS.MAX_AVATAR_BYTES) {
+      setMsg({ ok: false, text: "Профайл зургийн хэмжээ 5 МБ-аас хэтрэхгүй байх шаардлагатай." });
+      return;
+    }
+    setUploadingAvatar(true);
+    setMsg(null);
+    try {
+      const compressedBlobUrl = await compressToDataUrl(file, 256, 0.82);
+      const res = await fetch(compressedBlobUrl);
+      const blob = await res.blob();
+      const uploadedUrl = await uploadPasturePhoto(user.id, blob);
+      const nextUrl = uploadedUrl || compressedBlobUrl;
+      setForm((f) => ({ ...f, avatarUrl: nextUrl }));
+    } catch (err) {
+      setMsg({ ok: false, text: formatSupabaseError(err) });
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    setSaving(true);
+    setTouched({ name: true, region: true, phone: true });
     setMsg(null);
+
+    if (nameErr || regionErr || phoneCheck.error) {
+      setMsg({
+        ok: false,
+        text: nameErr ?? regionErr ?? phoneCheck.error ?? "Оруулсан мэдээллээ шалгана уу.",
+      });
+      return;
+    }
+
+    setSaving(true);
     try {
       await saveProfile(user.id, {
         name: form.name.trim(),
         region: form.region.trim(),
-        phone: form.phone.trim(),
+        phone: phoneCheck.normalized,
+        avatarUrl: form.avatarUrl,
       });
+      setForm((f) => ({ ...f, phone: phoneCheck.normalized }));
       await refreshProfile();
-      setMsg({ ok: true, text: "Хадгаллаа." });
+      setMsg({ ok: true, text: "Хэрэглэгчийн мэдээлэл амжилттай хадгалагдлаа." });
     } catch (err) {
       setMsg({ ok: false, text: formatSupabaseError(err) });
     } finally {
@@ -151,7 +212,7 @@ function AccountPage() {
   };
 
   const remove = async (r: PastureRecord) => {
-    if (!confirm("Энэ тэмдэглэлийг устгах уу?")) return;
+    if (!confirm("Энэхүү тооллогын бүртгэлийг устгахдаа итгэлтэй байна уу?")) return;
     try {
       await deleteRecord(r.id);
       setRecords((rs) => rs?.filter((x) => x.id !== r.id) ?? null);
@@ -161,9 +222,14 @@ function AccountPage() {
   };
 
   const saveRename = async (animal: RegisteredAnimal) => {
+    const tagErr = validateAnimalTag(editingName);
+    if (tagErr) {
+      setRecordsError(tagErr);
+      return;
+    }
     const clean = editingName.trim();
     setEditingId(null);
-    if (!clean || clean === animal.name) return;
+    if (clean === animal.name) return;
     try {
       await renameRegisteredAnimal(user.id, animal.id, clean);
       setAnimals((prev) => prev?.map((a) => (a.id === animal.id ? { ...a, name: clean } : a)) ?? null);
@@ -173,7 +239,7 @@ function AccountPage() {
   };
 
   const removeAnimal = async (animal: RegisteredAnimal) => {
-    if (!confirm(`«${animal.name}» малыг хувийн бүртгэлээс хасах уу?`)) return;
+    if (!confirm(`«${animal.name}» бүртгэлийг жагсаалтаас хасахдаа итгэлтэй байна уу?`)) return;
     try {
       await deleteRegisteredAnimal(user.id, animal.id);
       setAnimals((prev) => prev?.filter((a) => a.id !== animal.id) ?? null);
@@ -184,20 +250,31 @@ function AccountPage() {
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-6 md:px-8 md:py-10">
-      <header className="mb-8 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-sm font-semibold uppercase tracking-widest text-accent">HerdVision</p>
-          <h1 className="mt-1 text-3xl font-semibold md:text-4xl">Миний бүртгэл</h1>
-          <p className="mt-1 text-sm text-muted-foreground">{user.email || "Зочин (Нэргүй бүртгэл)"}</p>
+      <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <img
+            src={form.avatarUrl || resolveUserAvatar(user.id, profile?.avatarUrl)}
+            alt="Хэрэглэгчийн зураг"
+            className="h-16 w-16 rounded-full border-2 border-primary/30 object-cover shadow-soft"
+          />
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-widest text-accent">HerdVision</p>
+            <h1 className="mt-0.5 text-2xl font-semibold md:text-3xl">
+              {form.name.trim() || "Хэрэглэгчийн бүртгэл"}
+            </h1>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              {user.email || "Туршилтын зочин бүртгэл"}
+            </p>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" asChild>
             <Link to="/">
-              <Home className="h-4 w-4" /> Хянах самбар
+              <Home className="h-4 w-4" /> Үндсэн цэс
             </Link>
           </Button>
           <Button variant="outline" onClick={() => signOut()}>
-            <LogOut /> Гарах
+            <LogOut className="h-4 w-4" /> Системээс гарах
           </Button>
         </div>
       </header>
@@ -208,21 +285,21 @@ function AccountPage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 text-sm font-bold text-amber-950 dark:text-amber-100">
               <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-              Сүргийн сэрэмжлүүлэг
+              Сүргийн тоо толгой, ирцийн сэрэмжлүүлэг
             </h2>
             <Button size="sm" variant="outline" asChild className="h-8 text-xs">
-              <Link to="/photo">Шинэ зургаар тулгах →</Link>
+              <Link to="/photo">Гэрэл зургаар тулгах →</Link>
             </Button>
           </div>
           {latestCountDrop && (
             <p className="text-xs font-medium text-amber-900 dark:text-amber-200">
-              • Сүүлийн тооллогоор өмнөхөөсөө ({latestCountDrop.previousTotal} → {latestCountDrop.currentTotal}){" "}
+              • Сүүлийн бүртгэлээр өмнөх тооллогоос ({latestCountDrop.previousTotal} → {latestCountDrop.currentTotal}){" "}
               {latestCountDrop.drops.map((d) => `${d.label} −${d.missing}`).join(", ")} дутуу бүртгэгдсэн байна.
             </p>
           )}
           {unseenSinceLatestIds.size > 0 && (
             <p className="text-xs font-medium text-amber-900 dark:text-amber-200">
-              • Хувийн бүртгэлтэй <strong>{unseenSinceLatestIds.size}</strong> мал сүүлийн тооллогод харагдаагүй байна.{" "}
+              • Хувийн бүртгэлтэй <strong>{unseenSinceLatestIds.size}</strong> толгой мал сүүлийн тооллогод бүртгэгдээгүй байна.{" "}
               <button
                 type="button"
                 onClick={() => setAnimalFilter("missing")}
@@ -235,45 +312,124 @@ function AccountPage() {
         </div>
       )}
 
-      <div className="grid gap-10 lg:grid-cols-[300px_1fr]">
-        <form onSubmit={submit} className="grid content-start gap-4">
-          <h2 className="text-lg font-semibold">Малчны мэдээлэл</h2>
-          <div className="grid gap-2">
-            <Label htmlFor="pname">Нэр</Label>
+      <div className="grid gap-10 lg:grid-cols-[320px_1fr]">
+        <form onSubmit={submit} noValidate className="grid content-start gap-4 rounded-2xl border bg-card p-5 shadow-soft">
+          <h2 className="text-base font-semibold">Хувийн мэдээлэл ба зураг</h2>
+
+          {/* Avatar Picker */}
+          <div className="space-y-2.5">
+            <Label>Профайл зураг сонгох</Label>
+            <div className="flex items-center gap-2.5">
+              {PRESET_AVATARS.map((av) => {
+                const selected = form.avatarUrl === av.url;
+                return (
+                  <button
+                    key={av.id}
+                    type="button"
+                    title={av.label}
+                    onClick={() => setForm((f) => ({ ...f, avatarUrl: av.url }))}
+                    className={`relative h-12 w-12 overflow-hidden rounded-full border-2 transition-transform ${
+                      selected
+                        ? "scale-105 border-primary ring-2 ring-primary/30"
+                        : "border-border opacity-80 hover:opacity-100"
+                    }`}
+                  >
+                    <img src={av.url} alt={av.label} className="h-full w-full object-cover" />
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                disabled={uploadingAvatar}
+                onClick={() => avatarInputRef.current?.click()}
+                title="Өөрийн зураг оруулах"
+                className="flex h-12 w-12 items-center justify-center rounded-full border-2 border-dashed border-border bg-secondary/50 text-muted-foreground transition-colors hover:border-primary hover:text-primary"
+              >
+                {uploadingAvatar ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Camera className="h-4 w-4" />
+                )}
+              </button>
+              <input
+                ref={avatarInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                onChange={handleAvatarUpload}
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-1.5">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="pname">Овог, нэр *</Label>
+              {form.name.trim().length > 0 && !nameErr && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600">
+                  <ShieldCheck className="h-3 w-3" /> Баталгаажсан
+                </span>
+              )}
+            </div>
             <Input
               id="pname"
               required
               maxLength={80}
+              placeholder="Жишээ нь: Б. Дорж"
               value={form.name}
+              onBlur={() => setTouched((t) => ({ ...t, name: true }))}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
+              aria-invalid={!!(touched.name && nameErr)}
             />
+            {touched.name && nameErr && <p className="text-xs text-destructive">{nameErr}</p>}
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor="region">Аймаг / сум</Label>
+
+          <div className="grid gap-1.5">
+            <Label htmlFor="region">Аймаг, сум, баг</Label>
             <Input
               id="region"
               maxLength={120}
+              placeholder="Жишээ нь: Архангай аймаг, Эрдэнэбулган сум"
               value={form.region}
+              onBlur={() => setTouched((t) => ({ ...t, region: true }))}
               onChange={(e) => setForm({ ...form, region: e.target.value })}
+              aria-invalid={!!(touched.region && regionErr)}
             />
+            {touched.region && regionErr && <p className="text-xs text-destructive">{regionErr}</p>}
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor="phone">Утас</Label>
+
+          <div className="grid gap-1.5">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="phone">Утасны дугаар</Label>
+              {form.phone.trim().length > 0 && !phoneCheck.error && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600">
+                  <CheckCircle2 className="h-3 w-3" /> {phoneCheck.normalized}
+                </span>
+              )}
+            </div>
             <Input
               id="phone"
               type="tel"
-              maxLength={30}
+              maxLength={20}
+              placeholder="9911-2233"
               value={form.phone}
+              onBlur={() => setTouched((t) => ({ ...t, phone: true }))}
               onChange={(e) => setForm({ ...form, phone: e.target.value })}
+              aria-invalid={!!(touched.phone && phoneCheck.error)}
             />
+            {touched.phone && phoneCheck.error && (
+              <p className="text-xs text-destructive">{phoneCheck.error}</p>
+            )}
           </div>
+
           {msg && (
-            <p role="status" className={`text-sm ${msg.ok ? "text-success" : "text-destructive"}`}>
+            <p role="status" className={`text-xs font-medium ${msg.ok ? "text-success" : "text-destructive"}`}>
               {msg.text}
             </p>
           )}
-          <Button type="submit" disabled={saving}>
-            {saving && <LoaderCircle className="motion-safe:animate-spin" />}Хадгалах
+          <Button type="submit" disabled={saving || uploadingAvatar}>
+            {saving && <LoaderCircle className="motion-safe:animate-spin" />}
+            Мэдээлэл хадгалах
           </Button>
         </form>
 
@@ -284,12 +440,12 @@ function AccountPage() {
               <div className="flex items-center gap-2">
                 <Fingerprint className="h-5 w-5 text-primary" />
                 <h2 className="text-lg font-semibold">
-                  Миний малын хувийн бүртгэл {animals ? `(${animals.length})` : ""}
+                  Малын хувийн зүсний бүртгэл {animals ? `(${animals.length})` : ""}
                 </h2>
               </div>
               <Button size="sm" variant="outline" asChild>
                 <Link to="/photo">
-                  <ImagePlus /> Зургаас мал нэмэх
+                  <ImagePlus /> Гэрэл зургаас мал бүртгэх
                 </Link>
               </Button>
             </div>
@@ -298,7 +454,7 @@ function AccountPage() {
               <LoaderCircle className="h-5 w-5 text-primary motion-safe:animate-spin" />
             ) : animals.length === 0 ? (
               <div className="rounded-xl border border-dashed bg-card/60 p-5 text-sm text-muted-foreground">
-                Одоогоор хувийн бүртгэлд мал хадгалаагүй байна. «Зургаар тоолох» эсвэл «Шууд тоолох» хэсгээс илэрсэн мал тус бүрийг нэг бүрчлэн профайлдаа хадгалснаар дараагийн тооллогод харагдаагүй малыг систем автоматаар мэдэгдэнэ.
+                Одоогоор малын хувийн бүртгэл үүсээгүй байна. «Гэрэл зургаар тоолох» эсвэл «Шууд / Бичлэгээр тоолох» хэсгээс илэрсэн мал тус бүрийг нэг бүрчлэн бүртгэснээр дараагийн тооллогод дутсан малыг систем автоматаар мэдэгдэнэ.
               </div>
             ) : (
               <>
@@ -324,7 +480,7 @@ function AccountPage() {
                           : "bg-amber-500/15 text-amber-800 dark:text-amber-300"
                       }`}
                     >
-                      <AlertTriangle className="h-3 w-3" /> Сүүлд харагдаагүй ({unseenSinceLatestIds.size})
+                      <AlertTriangle className="h-3 w-3" /> Сүүлд бүртгэгдээгүй ({unseenSinceLatestIds.size})
                     </button>
                   )}
                   {SPECIES_LIST.map((sp) => {
@@ -376,6 +532,7 @@ function AccountPage() {
                             <div className="flex items-center gap-1">
                               <Input
                                 value={editingName}
+                                maxLength={60}
                                 onChange={(e) => setEditingName(e.target.value)}
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter") void saveRename(a);
@@ -435,11 +592,11 @@ function AccountPage() {
                             >
                               {isMissing ? (
                                 <>
-                                  <AlertTriangle className="h-3 w-3" /> Сүүлд харагдаагүй
+                                  <AlertTriangle className="h-3 w-3" /> Сүүлд бүртгэгдээгүй
                                 </>
                               ) : (
                                 <>
-                                  <CheckCircle2 className="h-3 w-3" /> Бүртгэлтэй ({a.seenCount} удаа)
+                                  <CheckCircle2 className="h-3 w-3" /> Ирц баталгаажсан ({a.seenCount})
                                 </>
                               )}
                             </span>
@@ -459,10 +616,10 @@ function AccountPage() {
           {/* Saved Pasture Count Sessions */}
           <section>
             <div className="mb-4 flex items-center justify-between gap-3">
-              <h2 className="text-lg font-semibold">Бэлчээрийн тэмдэглэл</h2>
+              <h2 className="text-lg font-semibold">Тооллогын нэгдсэн түүх</h2>
               <Button size="sm" asChild>
                 <Link to="/photo">
-                  <ImagePlus /> Шинэ зураг
+                  <ImagePlus /> Шинэ тооллого
                 </Link>
               </Button>
             </div>
@@ -475,7 +632,7 @@ function AccountPage() {
               <LoaderCircle className="h-5 w-5 text-primary motion-safe:animate-spin" />
             ) : records.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                Хадгалсан тэмдэглэл алга. Зургаар тоолоод «Хадгалах» дарна уу.
+                Хадгалсан тооллогын түүх одоогоор алга байна.
               </p>
             ) : (
               <ul className="grid gap-4 sm:grid-cols-2">
@@ -504,9 +661,9 @@ function AccountPage() {
                     <div className="p-4">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <p className="font-display text-2xl font-semibold tabular-nums">≈ {r.total}</p>
+                          <p className="font-display text-2xl font-semibold tabular-nums">{r.total} толгой</p>
                           <p className="text-xs text-muted-foreground">
-                            {new Date(r.createdAt).toLocaleString("mn-MN")} · ойролцоо дүн
+                            {new Date(r.createdAt).toLocaleString("mn-MN")}
                           </p>
                         </div>
                         <Button variant="ghost" size="icon" aria-label="Устгах" onClick={() => remove(r)}>
@@ -514,7 +671,7 @@ function AccountPage() {
                         </Button>
                       </div>
                       <p className="mt-2 text-sm">
-                        {r.animals.map((a) => `${a.species} ${a.count}`).join(" · ") || "Мал харагдаагүй"}
+                        {r.animals.map((a) => `${a.species}: ${a.count}`).join(" · ") || "Мал бүртгэгдээгүй"}
                       </p>
                       {r.notes && <p className="mt-1 text-xs text-muted-foreground">{r.notes}</p>}
                     </div>

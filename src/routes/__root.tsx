@@ -4,46 +4,97 @@ import {
   Link,
   createRootRouteWithContext,
   useRouter,
+  useRouterState,
   HeadContent,
   Scripts,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
-import { Home } from "lucide-react";
+import type { ReactNode } from "react";
+import { Camera, Home, ImagePlus, LogIn } from "lucide-react";
 
 import appCss from "../styles.css?url";
 import { HerderProvider, useHerder } from "@/hooks/useHerder";
+import { resolveUserAvatar } from "@/lib/records";
 
 function AccountBar() {
   const { user, profile, loading } = useHerder();
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+
+  const meta = user?.user_metadata as Record<string, unknown> | undefined;
+  const metaFullName =
+    (typeof meta?.["full_name"] === "string" ? meta["full_name"] : "") ||
+    (typeof meta?.["name"] === "string" ? meta["name"] : "");
+  const displayName = profile?.name?.trim() || metaFullName || user?.email?.split("@")[0] || "Зочин";
+  const avatarSrc = resolveUserAvatar(user?.id, profile?.avatarUrl, meta);
+
   return (
-    <nav className="border-b bg-card/60 text-sm">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5 md:px-8">
+    <nav className="sticky top-0 z-30 border-b bg-card/90 text-sm backdrop-blur-md">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2.5 md:px-8">
         <Link
           to="/"
           className="flex items-center gap-2 font-semibold text-foreground transition-colors hover:text-primary"
-          title="Хянах самбар (Нүүр хуудас)"
+          title="HerdVision — Үндсэн цэс"
         >
-          <Home className="h-4 w-4 text-primary" />
-          <span>HerdVision</span>
-          <span className="hidden text-xs font-normal text-muted-foreground sm:inline">· Хянах самбар</span>
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+            <Home className="h-4 w-4" />
+          </span>
+          <span className="tracking-tight">HerdVision</span>
         </Link>
-        <div className="flex items-center gap-4">
+
+        {/* Primary Navigation Menu */}
+        <div className="flex items-center gap-1 sm:gap-1.5">
+          <Link
+            to="/"
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              pathname === "/"
+                ? "bg-primary/10 text-primary"
+                : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+            }`}
+          >
+            <Camera className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Камер / Бичлэг</span>
+            <span className="sm:hidden">Шууд</span>
+          </Link>
+
           <Link
             to="/photo"
-            className="hidden text-xs font-medium text-muted-foreground transition-colors hover:text-primary sm:inline"
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              pathname.startsWith("/photo")
+                ? "bg-primary/10 text-primary"
+                : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+            }`}
           >
-            Зургаар тоолох
+            <ImagePlus className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Гэрэл зургаар</span>
+            <span className="sm:hidden">Зураг</span>
           </Link>
+
+          <span className="mx-1 h-4 w-px bg-border" />
+
           {loading ? (
-            <span className="text-muted-foreground">…</span>
+            <span className="px-2 text-xs text-muted-foreground">…</span>
           ) : user ? (
-            <Link to="/account" className="font-medium text-primary hover:underline">
-              {profile?.name || user.user_metadata?.full_name || user.email} · Миний бүртгэл
+            <Link
+              to="/account"
+              className={`inline-flex items-center gap-2 rounded-full border py-1 pl-1 pr-3 text-xs font-semibold transition-colors ${
+                pathname.startsWith("/account")
+                  ? "border-primary bg-primary/10 text-primary"
+                  : "bg-background hover:border-primary/40"
+              }`}
+            >
+              <img
+                src={avatarSrc}
+                alt={displayName}
+                className="h-6 w-6 rounded-full object-cover border border-border"
+              />
+              <span className="max-w-[110px] truncate">{displayName}</span>
             </Link>
           ) : (
-            <Link to="/auth" className="font-medium text-primary hover:underline">
-              Нэвтрэх
+            <Link
+              to="/auth"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+            >
+              <LogIn className="h-3.5 w-3.5" /> Нэвтрэх
             </Link>
           )}
         </div>
@@ -54,19 +105,19 @@ function AccountBar() {
 
 function NotFoundComponent() {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+    <div className="flex min-h-[75vh] items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
         <h1 className="text-7xl font-bold text-foreground">404</h1>
-        <h2 className="mt-4 text-xl font-semibold text-foreground">Page not found</h2>
+        <h2 className="mt-4 text-xl font-semibold text-foreground">Хуудас олдсонгүй</h2>
         <p className="mt-2 text-sm text-muted-foreground">
-          The page you're looking for doesn't exist or has been moved.
+          Таны хандсан хаяг устгагдсан эсвэл шилжсэн байна. Үндсэн цэс рүү буцна уу.
         </p>
         <div className="mt-6">
           <Link
             to="/"
             className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
           >
-            Go home
+            Үндсэн цэс рүү буцах
           </Link>
         </div>
       </div>
@@ -78,13 +129,13 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
   console.error(error);
   const router = useRouter();
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+    <div className="flex min-h-[75vh] items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
         <h1 className="text-xl font-semibold tracking-tight text-foreground">
-          This page didn't load
+          Хуудсыг ачаалахад алдаа гарлаа
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Something went wrong on our end. You can try refreshing or head back home.
+          Системийн түр саатал гарлаа. Хуудсаа дахин ачаалах эсвэл үндсэн цэс рүү шилжинэ үү.
         </p>
         <div className="mt-6 flex flex-wrap justify-center gap-2">
           <button
@@ -94,13 +145,13 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
             }}
             className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
           >
-            Try again
+            Дахин ачаалах
           </button>
           <a
             href="/"
             className="inline-flex items-center justify-center rounded-md border border-input bg-background px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent"
           >
-            Go home
+            Үндсэн цэс
           </a>
         </div>
       </div>
@@ -113,8 +164,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "HerdVision" },
-      { name: "description", content: "Малын тоо толгойг камераар болон зургаар тоолох систем." },
+      { title: "HerdVision — Малын тоо толгойн ухаалаг бүртгэлийн систем" },
+      { name: "description", content: "Малын тоо толгойг камераар, бичлэгээр болон гэрэл зургаар тоолж бүртгэх ухаалаг систем." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -155,7 +206,6 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       <HerderProvider>
         <AccountBar />
-        {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
         <Outlet />
       </HerderProvider>
     </QueryClientProvider>
