@@ -90,13 +90,28 @@ export function HerdReIdPanel({
     };
   }, [userId]);
 
-  // Extract portrait thumbnails + 48-D coat descriptors whenever detections or sourceElement update
+  // Reset user selections only when a brand-new image/video source is mounted
   useEffect(() => {
     setEnrolledIndices(new Set());
     setCustomNames({});
     setSeenSynced(false);
     setShowAllUnregistered(false);
+  }, [sourceElement]);
 
+  // Stable value signature of detections so parent hover re-renders never re-crop canvases or collapse the list
+  const detectionsSignature = useMemo(
+    () =>
+      detections
+        .map(
+          (d) =>
+            `${d.bbox[0].toFixed(4)},${d.bbox[1].toFixed(4)},${d.bbox[2].toFixed(4)},${d.species},${d.confidence.toFixed(3)}`,
+        )
+        .join("|"),
+    [detections],
+  );
+
+  // Extract portrait thumbnails + 48-D coat descriptors only when actual detections change
+  useEffect(() => {
     if (!sourceElement || detections.length === 0) {
       setCandidates([]);
       return;
@@ -120,7 +135,8 @@ export function HerdReIdPanel({
       extractAnimalCropAndSignature(sourceElement, d, idx),
     );
     setCandidates(extracted);
-  }, [sourceElement, detections]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceElement, detectionsSignature]);
 
   const reid = useMemo(() => matchDetectionsToRoster(roster, candidates), [roster, candidates]);
   const countDrop = useMemo(
@@ -506,13 +522,15 @@ export function HerdReIdPanel({
                     })}
                   </div>
 
-                  {unregisteredCandidates.length > 12 && !showAllUnregistered && (
+                  {unregisteredCandidates.length > 12 && (
                     <button
                       type="button"
-                      onClick={() => setShowAllUnregistered(true)}
-                      className="text-xs font-medium text-primary hover:underline"
+                      onClick={() => setShowAllUnregistered((prev) => !prev)}
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-primary transition-colors hover:bg-primary/10"
                     >
-                      Бусад {unregisteredCandidates.length - 12} малыг бүгдийг харах →
+                      {showAllUnregistered
+                        ? "Хураах ↑"
+                        : `Бусад ${unregisteredCandidates.length - 12} малыг бүгдийг харах →`}
                     </button>
                   )}
                 </div>

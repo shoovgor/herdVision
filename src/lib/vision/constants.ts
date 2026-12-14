@@ -11,7 +11,7 @@ export const VISION = {
   JPEG_QUALITY: 0.82,
   CAPTURE_WIDTH: 1280,
   REQUEST_TIMEOUT_MS: 15000,
-  PHOTO_TIMEOUT_MS: 65000,
+  PHOTO_TIMEOUT_MS: 120000,
   MAX_CONSECUTIVE_ERRORS: 5,
   /** Max ground-map distance (unit square between the 4 marks) for two views to be one animal. */
   FUSION_MATCH_DIST: 0.08,

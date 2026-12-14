@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera,
   Check,
@@ -294,7 +294,7 @@ function PhotoCounting() {
       const img = new Image();
       img.onload = () => {
         URL.revokeObjectURL(url);
-        const maxSide = 2880;
+        const maxSide = 2200;
         let w = img.naturalWidth || img.width;
         let h = img.naturalHeight || img.height;
         if (!w || !h) {
@@ -315,7 +315,7 @@ function PhotoCounting() {
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
-        canvas.toBlob((blob) => resolve(blob ?? srcFile), "image/jpeg", 0.92);
+        canvas.toBlob((blob) => resolve(blob ?? srcFile), "image/jpeg", 0.88);
       };
       img.onerror = () => {
         URL.revokeObjectURL(url);
@@ -363,10 +363,19 @@ function PhotoCounting() {
 
       applyDetections(dets);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Алдаа гарлаа";
-      setError(
-        `Тоолоход алдаа гарлаа: ${msg}. Хэрэв Cloudflare tunnel дөнгөж эхэлсэн бол 10-15 секунд хүлээгээд дахин оролдоно уу, эсвэл «Зургаас мал тоолох»-ыг сонгоно уу.`,
-      );
+      const rawMsg = err instanceof Error ? err.message : "Алдаа гарлаа";
+      const isTimeout = /timed?\s*out|aborted|TimeoutError/i.test(rawMsg);
+      if (isTimeout) {
+        setError(
+          "Colab серверийн хүлээх хугацаа хэтэрлээ (сервер загвар ачаалж байгаа эсвэл шинэчлэгдсэн service.py суугаагүй байж болзошгүй). Colab дээр шинэ service.py ажиллуулах эсвэл «Төхөөрөмж дээр тоолох» товчийг дарна уу.",
+        );
+      } else if (/failed to fetch|load failed|networkerror/i.test(rawMsg)) {
+        setError(
+          "Colab сервертэй холбогдож чадсангүй. ngrok хаягаа «Үйлчилгээ тохируулах» хэсэгт шалгах эсвэл «Төхөөрөмж дээр тоолох» товчийг ашиглана уу.",
+        );
+      } else {
+        setError(`Тоолоход алдаа гарлаа: ${rawMsg}`);
+      }
     } finally {
       setAnalyzing(false);
     }
@@ -546,7 +555,14 @@ function PhotoCounting() {
     a.click();
   }
 
-  const visibleDetections = detections.filter((d) => d.confidence >= minConf);
+  const visibleDetections = useMemo(
+    () => detections.filter((d) => d.confidence >= minConf),
+    [detections, minConf],
+  );
+  const reidCurrentAnimals = useMemo(
+    () => entries.map((e) => ({ species: e.species, count: e.count })),
+    [entries],
+  );
   const isMegaFlock = visibleDetections.length >= 50;
   const result = buildResult();
   const total = result?.animals.reduce((n, a) => n + a.count, 0) ?? 0;
@@ -1099,7 +1115,7 @@ function PhotoCounting() {
                 userId={user?.id ?? null}
                 sourceElement={photoImgRef.current}
                 detections={visibleDetections}
-                currentAnimals={entries.map((e) => ({ species: e.species, count: e.count }))}
+                currentAnimals={reidCurrentAnimals}
                 onHoverDetection={setHoveredIdx}
               />
             </>

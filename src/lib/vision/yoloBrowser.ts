@@ -615,10 +615,30 @@ export async function detectPhotoWithYoloInBrowser(
     return areas[Math.floor(areas.length / 2)] ?? 1;
   };
 
-  let medArea = medianBoxArea(candidates);
+  const medArea = medianBoxArea(candidates);
 
-  // Pass 3: 4x3 deep overlapping grid for dense or distant herds
-  if (candidates.length >= 12 || (candidates.length >= 3 && medArea < 0.008)) {
+  // Pass 3: Mutually-exclusive deep grid (5x3 aerial micro-grid for tiny hillside animals, OR 4x3 for dense flocks)
+  if (candidates.length >= 3 && medArea < 0.0038) {
+    const cols5: [number, number][] = [
+      [0, Math.round(w * 0.27)],
+      [Math.round(w * 0.18), Math.round(w * 0.45)],
+      [Math.round(w * 0.36), Math.round(w * 0.64)],
+      [Math.round(w * 0.55), Math.round(w * 0.82)],
+      [Math.round(w * 0.73), w],
+    ];
+    const rowsHill: [number, number][] = [
+      [Math.round(h * 0.12), Math.round(h * 0.45)],
+      [Math.round(h * 0.34), Math.round(h * 0.68)],
+      [Math.round(h * 0.56), Math.round(h * 0.94)],
+    ];
+    await runTileGrid(
+      cols5.flatMap(([x0, x1]) =>
+        rowsHill.map(([y0, y1]): [number, number, number, number] => [x0, y0, x1, y1]),
+      ),
+      0.14,
+      0.015,
+    );
+  } else if (candidates.length >= 12 || (candidates.length >= 3 && medArea < 0.008)) {
     const cols4: [number, number][] = [
       [0, Math.round(w * 0.32)],
       [Math.round(w * 0.22), Math.round(w * 0.55)],
@@ -635,31 +655,6 @@ export async function detectPhotoWithYoloInBrowser(
       0.16,
       0.035,
     );
-
-    // Pass 4: 6x3 ultra-deep hillside micro-grid when animals are tiny specks (<0.38% frame area)
-    medArea = medianBoxArea(candidates);
-    if (medArea < 0.0038 || (candidates.length >= 40 && medArea < 0.006)) {
-      const cols6: [number, number][] = [
-        [0, Math.round(w * 0.23)],
-        [Math.round(w * 0.15), Math.round(w * 0.38)],
-        [Math.round(w * 0.31), Math.round(w * 0.54)],
-        [Math.round(w * 0.47), Math.round(w * 0.7)],
-        [Math.round(w * 0.63), Math.round(w * 0.86)],
-        [Math.round(w * 0.77), w],
-      ];
-      const rowsHill: [number, number][] = [
-        [Math.round(h * 0.14), Math.round(h * 0.46)],
-        [Math.round(h * 0.36), Math.round(h * 0.68)],
-        [Math.round(h * 0.58), Math.round(h * 0.92)],
-      ];
-      await runTileGrid(
-        cols6.flatMap(([x0, x1]) =>
-          rowsHill.map(([y0, y1]): [number, number, number, number] => [x0, y0, x1, y1]),
-        ),
-        0.14,
-        0.012,
-      );
-    }
   }
 
   const merged = dedupDetections(vetoNonLivestock(candidates, vetoes), 0.52);
