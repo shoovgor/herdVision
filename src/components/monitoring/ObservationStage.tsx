@@ -67,6 +67,22 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [videoAspect, setVideoAspect] = useState<number | null>(null);
   const [draggingHandle, setDraggingHandle] = useState<"a" | "b" | null>(null);
+  const [stageSize, setStageSize] = useState({ w: 720, h: 405 });
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const sync = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageSize({ w: Math.round(rect.width), h: Math.round(rect.height) });
+      }
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -162,14 +178,22 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
     : null;
 
   const useNaturalAspect = !demoWorld && source && videoAspect && videoAspect > 0.25 && videoAspect < 4;
+  const uiScale = Math.max(0.76, Math.min(1.28, stageSize.w / 720));
 
   return (
     <div
       ref={containerRef}
-      className={`relative mx-auto w-full overflow-hidden rounded-2xl bg-forest text-stage-foreground shadow-soft ${
+      className={`relative mx-auto w-full overflow-hidden rounded-xl bg-forest text-stage-foreground shadow-soft sm:rounded-2xl ${
         useNaturalAspect ? "max-h-[72vh]" : "aspect-video"
       }`}
-      style={useNaturalAspect ? { aspectRatio: String(videoAspect) } : undefined}
+      style={
+        useNaturalAspect
+          ? {
+              aspectRatio: String(videoAspect),
+              maxWidth: `min(100%, calc(72vh * ${videoAspect}))`,
+            }
+          : undefined
+      }
     >
       {demoWorld ? (
         <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
@@ -253,20 +277,41 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
         )}
       </svg>
 
-      {/* Bounding boxes */}
+      {/* Scale-responsive bounding boxes & anti-collision ID badges */}
       {detections.map((d, i) => {
         const [x1, y1, x2, y2] = d.bbox;
-        const bw = x2 - x1;
-        const bh = y2 - y1;
+        const bw = Math.max(0, x2 - x1);
+        const bh = Math.max(0, y2 - y1);
+        const boxPxW = bw * stageSize.w;
+        const boxPxH = bh * stageSize.h;
+        const minSidePx = Math.min(boxPxW, boxPxH);
         const isCounted = d.trackId != null && (countedTrackIds?.has(d.trackId) ?? false);
-        const isCompact = detections.length >= 14 || bw < 0.065 || bh < 0.06;
+        const isMicro = minSidePx < 30 || detections.length >= 20;
+        const isCompact = !isMicro && (minSidePx < 62 || detections.length >= 10);
         const colorKey: Species = mergeBogMal && d.species === "goat" ? "sheep" : d.species;
         const palette = STAGE_SPECIES_COLORS[colorKey];
+
+        // Place micro/compact badge below box when a close left neighbor sits at the same top row
+        const crowdedTopLeft =
+          (isMicro || isCompact) &&
+          y1 < 0.88 &&
+          detections.some((other, j) => {
+            if (j === i) return false;
+            const dxPx = (x1 - other.bbox[0]) * stageSize.w;
+            const dyPx = Math.abs(y1 - other.bbox[1]) * stageSize.h;
+            return dxPx > 2 && dxPx < 30 && dyPx < 14;
+          });
+        const placeBelow = y1 < 0.045 || crowdedTopLeft;
+
         return (
           <div
             key={d.trackId ?? `n${i}`}
             className={`pointer-events-none absolute transition-all duration-100 ease-linear ${
-              isCompact ? "rounded-xs border-[1.5px]" : "rounded-md border-2"
+              isMicro
+                ? "rounded-[2px] border"
+                : isCompact
+                  ? "rounded-xs border-[1.5px]"
+                  : "rounded-md border-2"
             } ${
               isCounted ? "border-emerald-300 bg-emerald-400/15" : palette.border
             } ${d.occluded ? "border-dashed opacity-80" : ""}`}
@@ -277,18 +322,42 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
               height: `${bh * 100}%`,
             }}
           >
-            {isCompact ? (
+            {isMicro ? (
               <span
-                className={`absolute -top-4 left-0 inline-flex items-center gap-0.5 whitespace-nowrap rounded-xs px-1 py-0 text-[9px] leading-3.5 font-bold shadow-xs ${
+                style={{
+                  fontSize: `${Math.round(8.5 * uiScale * 2) / 2}px`,
+                  lineHeight: 1.2,
+                  ...(placeBelow ? { top: "calc(100% + 1px)" } : { bottom: "calc(100% + 1px)" }),
+                }}
+                className={`absolute left-0 inline-flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0 font-bold shadow-xs ${
+                  isCounted ? "bg-emerald-500 text-white" : palette.badge
+                }`}
+              >
+                {isCounted && <Check className="h-2 w-2 stroke-[3]" />}
+                #{d.globalId ?? d.trackId ?? i + 1}
+              </span>
+            ) : isCompact ? (
+              <span
+                style={{
+                  fontSize: `${Math.round(9.5 * uiScale * 2) / 2}px`,
+                  lineHeight: 1.25,
+                  ...(placeBelow ? { top: "calc(100% + 2px)" } : { bottom: "calc(100% + 2px)" }),
+                }}
+                className={`absolute left-0 inline-flex items-center gap-0.5 whitespace-nowrap rounded-xs px-1.5 py-0 font-bold shadow-xs ${
                   isCounted ? "bg-emerald-500 text-white" : palette.badge
                 }`}
               >
                 {isCounted && <Check className="h-2.5 w-2.5 stroke-[3]" />}
                 #{d.globalId ?? d.trackId ?? i + 1}
+                {boxPxW >= 54 ? ` ${stageSpeciesLabel(d.species, mergeBogMal)}` : ""}
               </span>
             ) : (
               <span
-                className={`absolute -top-6 left-0 inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-semibold shadow-sm ${
+                style={{
+                  fontSize: `${Math.round(11 * uiScale * 2) / 2}px`,
+                  ...(placeBelow ? { top: "calc(100% + 2px)" } : { bottom: "calc(100% + 2px)" }),
+                }}
+                className={`absolute left-0 inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-semibold shadow-sm ${
                   isCounted ? "bg-emerald-500 text-white" : palette.badge
                 }`}
               >
@@ -336,11 +405,11 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
                   setDraggingHandle(null);
                 }}
                 onPointerCancel={() => setDraggingHandle(null)}
-                className=" absolute z-20 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 cursor-grab touch-none items-center justify-center rounded-full active:cursor-grabbing"
+                className="absolute z-20 flex h-10 w-10 -translate-x-1/2 -translate-y-1/2 cursor-grab touch-none items-center justify-center rounded-full active:cursor-grabbing sm:h-8 sm:w-8"
                 style={{ left: `${pt[0] * 100}%`, top: `${pt[1] * 100}%` }}
               >
                 <span
-                  className={`h-4 w-4 rounded-full border-2 border-slate-950 shadow-md transition-transform ${
+                  className={`h-3.5 w-3.5 rounded-full border-2 border-slate-950 shadow-md transition-transform sm:h-4 sm:w-4 ${
                     draggingHandle === which ? "scale-125 bg-emerald-400" : "bg-amber-400"
                   }`}
                 />
@@ -350,14 +419,16 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
         </>
       )}
 
-      <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2 rounded-full bg-stage/75 px-3 py-1 text-xs font-medium backdrop-blur-xs">
-        <span className={`h-2 w-2 rounded-full ${connected ? "bg-success animate-pulse" : "bg-muted-foreground"}`} />
-        {title}
+      <div className="pointer-events-none absolute left-2.5 top-2.5 flex max-w-[65%] items-center gap-2 rounded-full bg-stage/75 px-2.5 py-1 text-[11px] font-medium backdrop-blur-xs sm:left-3 sm:top-3 sm:px-3 sm:text-xs">
+        <span className={`h-2 w-2 shrink-0 rounded-full ${connected ? "bg-success animate-pulse" : "bg-muted-foreground"}`} />
+        <span className="truncate">{title}</span>
       </div>
 
       {demoWorld && (
-        <div className="pointer-events-none absolute right-3 top-3 flex items-center gap-1.5 rounded-full bg-warning/90 px-3 py-1 text-xs font-semibold text-accent-foreground">
-          <FlaskConical className="h-3.5 w-3.5" /> Туршилтын мэдээлэл
+        <div className="pointer-events-none absolute right-2.5 top-2.5 flex items-center gap-1 rounded-full bg-warning/90 px-2.5 py-1 text-[11px] font-semibold text-accent-foreground sm:right-3 sm:top-3 sm:gap-1.5 sm:px-3 sm:text-xs">
+          <FlaskConical className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
+          <span className="hidden min-[420px]:inline">Туршилтын мэдээлэл</span>
+          <span className="min-[420px]:hidden">Жишээ</span>
         </div>
       )}
 

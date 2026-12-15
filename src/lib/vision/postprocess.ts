@@ -60,3 +60,75 @@ export function dedupDetections(dets: Detection[], iouThresh = 0.58): Detection[
     return a.bbox[0] - b.bbox[0];
   });
 }
+
+/**
+ * Computes normalized `[cx, cy]` dot positions (`0..1` image space) with gentle pairwise
+ * spring repulsion so numbered badges on tightly packed sheep don't cover each other,
+ * while clamping every dot strictly inside its own animal's bounding box.
+ */
+export function computeRepelledDotAnchors(
+  dets: Detection[],
+  customMinDist?: number,
+): [number, number][] {
+  const n = dets.length;
+  if (n === 0) return [];
+
+  const bounds = dets.map((d) => {
+    const x1 = Math.min(d.bbox[0], d.bbox[2]);
+    const y1 = Math.min(d.bbox[1], d.bbox[3]);
+    const x2 = Math.max(d.bbox[0], d.bbox[2]);
+    const y2 = Math.max(d.bbox[1], d.bbox[3]);
+    const bw = Math.max(0.004, x2 - x1);
+    const bh = Math.max(0.004, y2 - y1);
+    return {
+      minX: x1 + bw * 0.14,
+      maxX: x2 - bw * 0.14,
+      minY: y1 + bh * 0.14,
+      maxY: y2 - bh * 0.14,
+    };
+  });
+
+  const pts: [number, number][] = dets.map((d) => {
+    const x1 = Math.min(d.bbox[0], d.bbox[2]);
+    const y1 = Math.min(d.bbox[1], d.bbox[3]);
+    const x2 = Math.max(d.bbox[0], d.bbox[2]);
+    const y2 = Math.max(d.bbox[1], d.bbox[3]);
+    return [(x1 + x2) * 0.5, y1 + (y2 - y1) * 0.35];
+  });
+
+  const defaultDist = n >= 95 ? 0.016 : n >= 45 ? 0.02 : 0.024;
+  const minDist =
+    customMinDist !== undefined && Number.isFinite(customMinDist) && customMinDist > 0
+      ? Math.max(0.008, Math.min(0.045, customMinDist))
+      : defaultDist;
+
+  for (let iter = 0; iter < 4; iter++) {
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const pi = pts[i]!;
+        const pj = pts[j]!;
+        let dx = pj[0] - pi[0];
+        let dy = pj[1] - pi[1];
+        let dist = Math.hypot(dx, dy);
+        if (dist >= minDist) continue;
+        if (dist < 1e-5) {
+          dx = 0.001;
+          dy = 0.001;
+          dist = Math.hypot(dx, dy);
+        }
+        const push = (minDist - dist) * 0.52;
+        const ux = (dx / dist) * push;
+        const uy = (dy / dist) * push;
+
+        const bi = bounds[i]!;
+        const bj = bounds[j]!;
+        pi[0] = Math.max(bi.minX, Math.min(bi.maxX, pi[0] - ux));
+        pi[1] = Math.max(bi.minY, Math.min(bi.maxY, pi[1] - uy));
+        pj[0] = Math.max(bj.minX, Math.min(bj.maxX, pj[0] + ux));
+        pj[1] = Math.max(bj.minY, Math.min(bj.maxY, pj[1] + uy));
+      }
+    }
+  }
+
+  return pts;
+}

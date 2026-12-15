@@ -2,7 +2,7 @@ import { ByteTrackLite } from "./tracker";
 import { boxIoU, dedupDetections } from "./postprocess";
 import type { CameraRole, Detection, FrameResult, Species } from "./types";
 
-const MODEL_URL = "/models/yolo26n.onnx";
+const MODEL_URL = "/models/yolo11n.onnx";
 const ORT_WASM_PATHS = "/ort/";
 
 /** Standard COCO-80 livestock class IDs mapped to HerdVision canonical Species. */
@@ -370,20 +370,215 @@ async function runSingleCrop(
   return decodeYoloOutput(outData, out.dims, lb, minConf);
 }
 
+export interface AdaptiveTilePlan {
+  tier: "single" | "medium-2x" | "band-3x";
+  /** Pixel crop rectangles `[x0, y0, x1, y1]` in source frame coordinates. */
+  tiles: [number, number, number, number][];
+  tileConf: number;
+  nmsIou: number;
+}
+
+/**
+ * Dynamically adapts detection crop scale to the observed size and vertical band of animals:
+ * - `single`: Large / close-up animals (`medArea >= 0.018`) — fast single pass, prevents sub-box splitting.
+ * - `medium-2x`: Medium pasture animals (`0.0065 <= medArea < 0.018`) — 2 overlapping pasture tiles.
+ * - `band-3x`: Small / distant horizon-line herds (`medArea < 0.0065` or `medHeight < 0.088` or `mode === "on"`)
+ *   — 3 overlapping 2.5–3× tiles tightly focused around the herd's vertical band `[p10..p90]`.
+ */
+export function planAdaptiveStreamTiles(
+  fullDets: Detection[],
+  srcW: number,
+  srcH: number,
+  mode: "auto" | "on" | "off" = "auto",
+  emptyProbe = false,
+): AdaptiveTilePlan {
+  if (mode === "off" || srcW < 420 || srcH < 240) {
+    return { tier: "single", tiles: [], tileConf: 0.2, nmsIou: 0.52 };
+  }
+
+  const areas = fullDets
+    .map((d) => Math.max(0, d.bbox[2] - d.bbox[0]) * Math.max(0, d.bbox[3] - d.bbox[1]))
+    .sort((a, b) => a - b);
+  const heights = fullDets
+    .map((d) => Math.max(0, d.bbox[3] - d.bbox[1]))
+    .sort((a, b) => a - b);
+
+  const medArea = areas.length > 0 ? (areas[Math.floor(areas.length / 2)] ?? 0) : 0;
+  const medHeight = heights.length > 0 ? (heights[Math.floor(heights.length / 2)] ?? 0) : 0;
+
+  let p10 = 0.28;
+  let p90 = 0.76;
+  if (fullDets.length > 0) {
+    const y1s = fullDets.map((d) => d.bbox[1]).sort((a, b) => a - b);
+    const y2s = fullDets.map((d) => d.bbox[3]).sort((a, b) => a - b);
+    p10 = y1s[Math.floor((y1s.length - 1) * 0.1)] ?? 0.28;
+    p90 = y2s[Math.ceil((y2s.length - 1) * 0.9)] ?? 0.76;
+  }
+
+  const useBand3x =
+    mode === "on" ||
+    (mode === "auto" &&
+      srcW >= 640 &&
+      ((fullDets.length >= 2 && (medArea < 0.0065 || medHeight < 0.088)) ||
+        (fullDets.length === 0 && emptyProbe)));
+
+  if (useBand3x) {
+    const spanY = Math.max(0.32, Math.min(0.62, p90 - p10 + 0.22));
+    const centerY = (p10 + p90) * 0.5;
+    const ny0 = Math.max(0, Math.min(1 - spanY, centerY - spanY * 0.5));
+    const ny1 = Math.min(1, ny0 + spanY);
+    const y0 = Math.round(srcH * ny0);
+    const y1 = Math.round(srcH * ny1);
+    return {
+      tier: "band-3x",
+      tiles: [
+        [0, y0, Math.round(srcW * 0.4), y1],
+        [Math.round(srcW * 0.3), y0, Math.round(srcW * 0.7), y1],
+        [Math.round(srcW * 0.6), y0, srcW, y1],
+      ],
+      tileConf: 0.18,
+      nmsIou: 0.6,
+    };
+  }
+
+  const useMedium2x =
+    mode === "auto" && srcW >= 640 && fullDets.length >= 3 && medArea < 0.018;
+
+  if (useMedium2x) {
+    const spanY = Math.max(0.54, Math.min(0.85, p90 - p10 + 0.28));
+    const centerY = (p10 + p90) * 0.5;
+    const ny0 = Math.max(0, Math.min(1 - spanY, centerY - spanY * 0.5));
+    const ny1 = Math.min(1, ny0 + spanY);
+    const y0 = Math.round(srcH * ny0);
+    const y1 = Math.round(srcH * ny1);
+    return {
+      tier: "medium-2x",
+      tiles: [
+        [0, y0, Math.round(srcW * 0.56), y1],
+        [Math.round(srcW * 0.44), y0, srcW, y1],
+      ],
+      tileConf: 0.2,
+      nmsIou: 0.55,
+    };
+  }
+
+  return { tier: "single", tiles: [], tileConf: 0.2, nmsIou: 0.5 };
+}
+
+/**
+ * Scale-aware fusion of coarse full-frame detections with zoomed tile detections:
+ * 1) Protects large close-up animals (`area >= 0.02`) from being split into head/leg fragments.
+ * 2) Splits under-segmented coarse boxes (e.g. 2 touching distant horses merged into one coarse box)
+ *    whenever >= 2 distinct zoomed detections fall inside a small/medium coarse box.
+ * 3) Upgrades small coarse detections (`area < 0.02`) with sharper zoomed boxes & species labels
+ *    (e.g. distant horse misread as blurry `cattle` at full frame -> resolved as `horse` at 3x zoom).
+ */
+export function mergeMultiScaleDetections(
+  baseDets: Detection[],
+  tileDets: Detection[],
+  vetoes: VetoBox[],
+  nmsIou = 0.55,
+): Detection[] {
+  if (tileDets.length === 0) {
+    return dedupDetections(vetoNonLivestock(baseDets, vetoes), nmsIou);
+  }
+
+  const cleanTiles = dedupDetections(tileDets, nmsIou);
+  const droppedTileIdx = new Set<number>();
+  const keptBase: Detection[] = [];
+
+  for (const fb of baseDets) {
+    const fbArea = Math.max(0, fb.bbox[2] - fb.bbox[0]) * Math.max(0, fb.bbox[3] - fb.bbox[1]);
+
+    if (fbArea >= 0.02) {
+      keptBase.push(fb);
+      for (let ti = 0; ti < cleanTiles.length; ti++) {
+        const td = cleanTiles[ti]!;
+        const tdH = Math.max(1e-6, td.bbox[3] - td.bbox[1]);
+        const peeksAbove = td.bbox[1] < fb.bbox[1] - 0.06 * tdH;
+        if (!peeksAbove && boxIoA(td.bbox, fb.bbox) > 0.72) {
+          droppedTileIdx.add(ti);
+        }
+      }
+      continue;
+    }
+
+    // Small / medium coarse box: check how many distinct zoomed detections resolve inside it
+    const innerTiles: Detection[] = [];
+    for (let ti = 0; ti < cleanTiles.length; ti++) {
+      if (droppedTileIdx.has(ti)) continue;
+      const td = cleanTiles[ti]!;
+      if (boxIoA(td.bbox, fb.bbox) >= 0.52 || boxIoU(td.bbox, fb.bbox) >= 0.38) {
+        innerTiles.push(td);
+      }
+    }
+
+    // Split merged coarse box when zoomed tiles separate >= 2 distinct animals inside it
+    if (innerTiles.length >= 2) {
+      continue;
+    }
+
+    // Upgrade single small coarse box when zoomed pass has comparable or higher confidence
+    if (innerTiles.length === 1 && innerTiles[0]!.confidence >= fb.confidence - 0.06) {
+      continue;
+    }
+
+    keptBase.push(fb);
+  }
+
+  const survivingTiles = cleanTiles.filter((_, idx) => !droppedTileIdx.has(idx));
+  const merged = dedupDetections(vetoNonLivestock([...keptBase, ...survivingTiles], vetoes), nmsIou);
+
+  // Stabilize distant Bod-mal (horse vs cattle) low-confidence silhouettes in coherent herds
+  const smallBod = merged.filter((d) => {
+    const area = (d.bbox[2] - d.bbox[0]) * (d.bbox[3] - d.bbox[1]);
+    return area < 0.008 && (d.species === "horse" || d.species === "cattle");
+  });
+  if (smallBod.length >= 4) {
+    let horseWeight = 0;
+    let cattleWeight = 0;
+    for (const d of smallBod) {
+      if (d.confidence < 0.34) continue;
+      if (d.species === "horse") horseWeight += d.confidence;
+      else cattleWeight += d.confidence;
+    }
+    const totalWeight = horseWeight + cattleWeight;
+    if (totalWeight > 0) {
+      const dominant: Species | null =
+        horseWeight / totalWeight >= 0.72
+          ? "horse"
+          : cattleWeight / totalWeight >= 0.72
+            ? "cattle"
+            : null;
+      if (dominant) {
+        for (const d of smallBod) {
+          if (d.species !== dominant && d.confidence < 0.44) {
+            d.species = dominant;
+          }
+        }
+      }
+    }
+  }
+
+  return merged;
+}
+
 /**
  * Real-time in-browser YOLO11n + ByteTrackLite client for camera and video streams.
  * Zero network round-trips; reads frames directly from `<video>` or `<canvas>`.
  */
 export class BrowserYoloStreamDetector {
   private trackers: Record<CameraRole, ByteTrackLite> = {
-    primary: new ByteTrackLite({ highThresh: 0.28, lowThresh: 0.16 }),
-    secondary: new ByteTrackLite({ highThresh: 0.28, lowThresh: 0.16 }),
+    primary: new ByteTrackLite({ highThresh: 0.26, lowThresh: 0.15 }),
+    secondary: new ByteTrackLite({ highThresh: 0.26, lowThresh: 0.15 }),
   };
   private busy = false;
+  private frameSeq = 0;
 
   reset() {
     this.trackers.primary.reset();
     this.trackers.secondary.reset();
+    this.frameSeq = 0;
   }
 
   async detectFromElement(
@@ -401,38 +596,28 @@ export class BrowserYoloStreamDetector {
       throw new Error("busy");
     }
     this.busy = true;
+    const seq = ++this.frameSeq;
     const started = performance.now();
     try {
       const rt = await loadRuntime();
       const full = await runSingleCrop(rt, el, 0, 0, srcW, srcH, 0.18);
-      let candidates: Detection[] = [...full.livestock];
+      const baseDets: Detection[] = [...full.livestock];
       const vetoes: VetoBox[] = [...full.vetoes];
 
       const wideMode = options?.wideScene ?? "auto";
-      const avgArea =
-        candidates.length > 0
-          ? candidates.reduce((s, d) => s + (d.bbox[2] - d.bbox[0]) * (d.bbox[3] - d.bbox[1]), 0) /
-            candidates.length
-          : 0;
-      const shouldTile =
-        wideMode === "on" ||
-        (wideMode === "auto" && srcW >= 720 && candidates.length >= 5 && avgArea < 0.014);
+      const plan = planAdaptiveStreamTiles(baseDets, srcW, srcH, wideMode, seq % 4 === 1);
 
-      // Panoramic valley / distant herd shot: zoom 2x into left & right pasture halves
-      if (shouldTile) {
-        const refBoxes = candidates.map((c) => c.bbox);
-        const y0 = Math.round(srcH * 0.2);
-        const th = srcH - y0;
-        const tiles: [number, number][] = [
-          [0, Math.round(srcW * 0.56)],
-          [Math.round(srcW * 0.44), srcW],
-        ];
-        const seamMargin = 0.03;
+      let candidates: Detection[];
+      if (plan.tiles.length > 0) {
+        const seamMargin = 0.025;
+        const tileDets: Detection[] = [];
 
-        for (const [x0, x1] of tiles) {
+        for (const [x0, y0, x1, y1] of plan.tiles) {
           const tw = x1 - x0;
-          if (tw < 120 || th < 120) continue;
-          const tileRes = await runSingleCrop(rt, el, x0, y0, tw, th, 0.22);
+          const th = y1 - y0;
+          if (tw < 96 || th < 96) continue;
+          const tileRes = await runSingleCrop(rt, el, x0, y0, tw, th, plan.tileConf);
+
           for (const v of tileRes.vetoes) {
             vetoes.push({
               ...v,
@@ -444,34 +629,31 @@ export class BrowserYoloStreamDetector {
               ],
             });
           }
+
           for (const d of tileRes.livestock) {
             const touchesSeam =
               (x0 > 0 && d.bbox[0] < seamMargin) ||
               (x1 < srcW && d.bbox[2] > 1 - seamMargin) ||
-              (y0 > 0 && d.bbox[1] < seamMargin);
+              (y0 > 0 && d.bbox[1] < seamMargin) ||
+              (y1 < srcH && d.bbox[3] > 1 - seamMargin);
+
             const gbox: [number, number, number, number] = [
               (x0 + d.bbox[0] * tw) / srcW,
               (y0 + d.bbox[1] * th) / srcH,
               (x0 + d.bbox[2] * tw) / srcW,
               (y0 + d.bbox[3] * th) / srcH,
             ];
-            let maxIoa = 0;
-            let maxIou = 0;
-            let peeksAbove = false;
-            const gh = Math.max(1e-6, gbox[3] - gbox[1]);
-            for (const fb of refBoxes) {
-              const ioa = boxIoA(gbox, fb);
-              const iou = boxIoU(gbox, fb);
-              if (ioa > maxIoa) maxIoa = ioa;
-              if (iou > maxIou) maxIou = iou;
-              if (ioa > 0.5 && gbox[1] < fb[1] - 0.06 * gh) peeksAbove = true;
+
+            if (touchesSeam && baseDets.some((fb) => boxIoA(gbox, fb.bbox) > 0.35)) {
+              continue;
             }
-            if (touchesSeam && maxIoa > 0.35) continue;
-            if ((!peeksAbove && maxIoa > 0.8) || maxIou > 0.5) continue;
-            candidates.push({ ...d, bbox: gbox });
+            tileDets.push({ ...d, bbox: gbox });
           }
         }
-        candidates = dedupDetections(vetoNonLivestock(candidates, vetoes), 0.52);
+
+        candidates = mergeMultiScaleDetections(baseDets, tileDets, vetoes, plan.nmsIou);
+      } else {
+        candidates = dedupDetections(vetoNonLivestock(baseDets, vetoes), plan.nmsIou);
       }
 
       const tracked = this.trackers[camera].update(candidates, timestamp);
@@ -513,8 +695,9 @@ function loadHtmlImage(source: File | Blob | string | HTMLImageElement): Promise
 }
 
 /**
- * High-recall offline photo counting using YOLO26n in the browser:
- * Runs 1 full-frame pass + 2x2 overlapping tiles + adaptive 4x3 & 6x3 deep grids for distant hillside herds.
+ * High-recall offline photo counting using YOLO11n in the browser:
+ * Runs 1 full-frame pass + 2x2 overlapping tiles + adaptive 4x3 / 5x3 deep grids for distant hillside herds,
+ * merging coarse-to-fine via `mergeMultiScaleDetections`.
  */
 export async function detectPhotoWithYoloInBrowser(
   source: File | Blob | string | HTMLImageElement,
@@ -526,7 +709,7 @@ export async function detectPhotoWithYoloInBrowser(
 
   const rt = await loadRuntime();
   const full = await runSingleCrop(rt, img, 0, 0, w, h, 0.18);
-  const candidates: Detection[] = [...full.livestock];
+  let candidates: Detection[] = [...full.livestock];
   const vetoes: VetoBox[] = [...full.vetoes];
   const seamMargin = 0.03;
 
@@ -534,8 +717,9 @@ export async function detectPhotoWithYoloInBrowser(
     rects: [number, number, number, number][],
     tileConf: number,
     maxRelArea = 1.0,
+    nmsIou = 0.56,
   ) => {
-    const refBoxes = candidates.map((c) => c.bbox);
+    const tileDets: Detection[] = [];
     for (const [x0, y0, x1, y1] of rects) {
       const tw = x1 - x0;
       const th = y1 - y0;
@@ -570,43 +754,15 @@ export async function detectPhotoWithYoloInBrowser(
 
         const relArea = (gbox[2] - gbox[0]) * (gbox[3] - gbox[1]);
         if (relArea > maxRelArea) continue;
+        if (touchesSeam && candidates.some((fb) => boxIoA(gbox, fb.bbox) > 0.35)) continue;
 
-        let maxIoa = 0;
-        let maxIou = 0;
-        let peeksAbove = false;
-        const gh = Math.max(1e-6, gbox[3] - gbox[1]);
-        for (const fb of refBoxes) {
-          const ioa = boxIoA(gbox, fb);
-          const iou = boxIoU(gbox, fb);
-          if (ioa > maxIoa) maxIoa = ioa;
-          if (iou > maxIou) maxIou = iou;
-          if (ioa > 0.5 && gbox[1] < fb[1] - 0.06 * gh) {
-            peeksAbove = true;
-          }
-        }
-        if (touchesSeam && maxIoa > 0.35) continue;
-        if ((!peeksAbove && maxIoa > 0.8) || maxIou > 0.5) continue;
-
-        candidates.push({ ...d, bbox: gbox });
+        tileDets.push({ ...d, bbox: gbox });
       }
     }
+    candidates = mergeMultiScaleDetections(candidates, tileDets, vetoes, nmsIou);
   };
 
-  // Pass 2: 2x2 overlapping tiles (25% overlap)
-  const ov = 0.25;
-  const xs2: [number, number][] = [
-    [0, Math.round(w * (0.5 + ov * 0.5))],
-    [Math.round(w * (0.5 - ov * 0.5)), w],
-  ];
-  const ys2: [number, number][] = [
-    [0, Math.round(h * (0.5 + ov * 0.5))],
-    [Math.round(h * (0.5 - ov * 0.5)), h],
-  ];
-  await runTileGrid(
-    xs2.flatMap(([x0, x1]) => ys2.map(([y0, y1]): [number, number, number, number] => [x0, y0, x1, y1])),
-    0.18,
-  );
-
+  // Pass 2: 2x2 overlapping tiles (25% overlap) — skip only when scene clearly has <= 4 huge close-up animals
   const medianBoxArea = (items: Detection[]): number => {
     if (items.length === 0) return 1;
     const areas = items
@@ -614,6 +770,25 @@ export async function detectPhotoWithYoloInBrowser(
       .sort((a, b) => a - b);
     return areas[Math.floor(areas.length / 2)] ?? 1;
   };
+
+  const initialMedArea = medianBoxArea(candidates);
+  if (!(candidates.length >= 1 && candidates.length <= 4 && initialMedArea >= 0.045)) {
+    const ov = 0.25;
+    const xs2: [number, number][] = [
+      [0, Math.round(w * (0.5 + ov * 0.5))],
+      [Math.round(w * (0.5 - ov * 0.5)), w],
+    ];
+    const ys2: [number, number][] = [
+      [0, Math.round(h * (0.5 + ov * 0.5))],
+      [Math.round(h * (0.5 - ov * 0.5)), h],
+    ];
+    await runTileGrid(
+      xs2.flatMap(([x0, x1]) => ys2.map(([y0, y1]): [number, number, number, number] => [x0, y0, x1, y1])),
+      0.18,
+      1.0,
+      0.55,
+    );
+  }
 
   const medArea = medianBoxArea(candidates);
 
@@ -637,6 +812,7 @@ export async function detectPhotoWithYoloInBrowser(
       ),
       0.14,
       0.015,
+      0.58,
     );
   } else if (candidates.length >= 12 || (candidates.length >= 3 && medArea < 0.008)) {
     const cols4: [number, number][] = [
@@ -654,10 +830,25 @@ export async function detectPhotoWithYoloInBrowser(
       cols4.flatMap(([x0, x1]) => rows3.map(([y0, y1]): [number, number, number, number] => [x0, y0, x1, y1])),
       0.16,
       0.035,
+      0.57,
     );
+
+    if (candidates.length >= 25) {
+      const ry0 = Math.round(h * 0.03);
+      const ry1 = Math.round(h * 0.46);
+      const ridgeCols: [number, number, number, number][] = [
+        [0, ry0, Math.round(w * 0.26), ry1],
+        [Math.round(w * 0.18), ry0, Math.round(w * 0.44), ry1],
+        [Math.round(w * 0.37), ry0, Math.round(w * 0.63), ry1],
+        [Math.round(w * 0.56), ry0, Math.round(w * 0.82), ry1],
+        [Math.round(w * 0.74), ry0, w, ry1],
+      ];
+      await runTileGrid(ridgeCols, 0.15, 0.018, 0.58);
+    }
   }
 
-  const merged = dedupDetections(vetoNonLivestock(candidates, vetoes), 0.52);
+  const finalNms = medArea < 0.008 || candidates.length >= 30 ? 0.58 : 0.52;
+  const merged = dedupDetections(vetoNonLivestock(candidates, vetoes), finalNms);
   return merged.map((d, idx) => ({
     ...d,
     trackId: idx + 1,

@@ -18,7 +18,12 @@ import { resolveUserAvatar } from "@/lib/records";
 
 function AccountBar() {
   const { user, profile, loading } = useHerder();
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const { pathname, searchStr } = useRouterState({
+    select: (s) => ({ pathname: s.location.pathname, searchStr: s.location.searchStr }),
+  });
+
+  const isStreamView = pathname === "/" && /(?:^|[?&])view=stream(?:&|$)/.test(searchStr);
+  const isDashboard = pathname === "/" && !isStreamView;
 
   const meta = user?.user_metadata as Record<string, unknown> | undefined;
   const metaFullName =
@@ -29,72 +34,90 @@ function AccountBar() {
 
   return (
     <nav className="sticky top-0 z-30 border-b bg-card/90 text-sm backdrop-blur-md">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2.5 md:px-8">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-6 md:px-8">
         <Link
           to="/"
-          className="flex items-center gap-2 font-semibold text-foreground transition-colors hover:text-primary"
-          title="HerdVision — Үндсэн цэс"
+          search={{}}
+          className="flex shrink-0 items-center gap-2 font-semibold text-foreground transition-colors hover:text-primary"
+          title="HerdVision — Хянах самбар"
         >
           <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-primary-foreground">
             <Home className="h-4 w-4" />
           </span>
-          <span className="tracking-tight">HerdVision</span>
+          <span className="hidden tracking-tight min-[420px]:inline">HerdVision</span>
         </Link>
 
         {/* Primary Navigation Menu */}
-        <div className="flex items-center gap-1 sm:gap-1.5">
+        <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
           <Link
             to="/"
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-              pathname === "/"
+            search={{}}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors sm:px-2.5 ${
+              isDashboard
                 ? "bg-primary/10 text-primary"
                 : "text-muted-foreground hover:bg-secondary hover:text-foreground"
             }`}
           >
-            <Camera className="h-3.5 w-3.5" />
+            <Home className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden md:inline">Хянах самбар</span>
+            <span className="md:hidden">Самбар</span>
+          </Link>
+
+          <Link
+            to="/"
+            search={{ view: "stream" }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors sm:px-2.5 ${
+              isStreamView
+                ? "bg-primary/10 text-primary"
+                : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+            }`}
+          >
+            <Camera className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">Камер / Бичлэг</span>
             <span className="sm:hidden">Шууд</span>
           </Link>
 
           <Link
             to="/photo"
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors sm:px-2.5 ${
               pathname.startsWith("/photo")
                 ? "bg-primary/10 text-primary"
                 : "text-muted-foreground hover:bg-secondary hover:text-foreground"
             }`}
           >
-            <ImagePlus className="h-3.5 w-3.5" />
+            <ImagePlus className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">Гэрэл зургаар</span>
             <span className="sm:hidden">Зураг</span>
           </Link>
 
-          <span className="mx-1 h-4 w-px bg-border" />
+          <span className="mx-0.5 h-4 w-px shrink-0 bg-border sm:mx-1" />
 
           {loading ? (
             <span className="px-2 text-xs text-muted-foreground">…</span>
           ) : user ? (
             <Link
               to="/account"
-              className={`inline-flex items-center gap-2 rounded-full border py-1 pl-1 pr-3 text-xs font-semibold transition-colors ${
+              className={`inline-flex items-center gap-2 rounded-full border py-1 pl-1 pr-1.5 text-xs font-semibold transition-colors sm:pr-3 ${
                 pathname.startsWith("/account")
                   ? "border-primary bg-primary/10 text-primary"
                   : "bg-background hover:border-primary/40"
               }`}
+              title={displayName}
             >
               <img
                 src={avatarSrc}
                 alt={displayName}
-                className="h-6 w-6 rounded-full object-cover border border-border"
+                className="h-6 w-6 shrink-0 rounded-full border border-border object-cover"
               />
-              <span className="max-w-[110px] truncate">{displayName}</span>
+              <span className="hidden max-w-[110px] truncate sm:inline">{displayName}</span>
             </Link>
           ) : (
             <Link
               to="/auth"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 sm:px-3"
             >
-              <LogIn className="h-3.5 w-3.5" /> Нэвтрэх
+              <LogIn className="h-3.5 w-3.5" />
+              <span className="hidden min-[380px]:inline">Нэвтрэх</span>
             </Link>
           )}
         </div>

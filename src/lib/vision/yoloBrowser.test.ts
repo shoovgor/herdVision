@@ -1,7 +1,67 @@
 import { describe, expect, it } from "vitest";
 import { ByteTrackLite } from "./tracker";
-import { computeLetterbox, decodeYoloOutput, vetoNonLivestock } from "./yoloBrowser";
+import {
+  computeLetterbox,
+  decodeYoloOutput,
+  mergeMultiScaleDetections,
+  planAdaptiveStreamTiles,
+  vetoNonLivestock,
+} from "./yoloBrowser";
 import type { Detection } from "./types";
+
+describe("Multi-scale adaptive stream tiling & merging", () => {
+  it("adapts from single-pass on close-up animals to 3x band-zoom on distant horizon rows", () => {
+    const closeUp: Detection[] = [
+      { bbox: [0.15, 0.25, 0.45, 0.75], species: "cattle", confidence: 0.9, trackId: null },
+      { bbox: [0.55, 0.3, 0.85, 0.8], species: "cattle", confidence: 0.88, trackId: null },
+    ];
+    expect(planAdaptiveStreamTiles(closeUp, 1920, 1080, "auto").tier).toBe("single");
+
+    // Distant horizon row of small horses (y = 0.56..0.62, ~4% width x 6% height, like IMG_1385_6556.MOV)
+    const distantRow: Detection[] = [
+      { bbox: [0.1, 0.56, 0.14, 0.62], species: "horse", confidence: 0.42, trackId: null },
+      { bbox: [0.32, 0.56, 0.36, 0.62], species: "horse", confidence: 0.51, trackId: null },
+      { bbox: [0.66, 0.55, 0.71, 0.62], species: "horse", confidence: 0.63, trackId: null },
+    ];
+    const bandPlan = planAdaptiveStreamTiles(distantRow, 1920, 1080, "auto");
+    expect(bandPlan.tier).toBe("band-3x");
+    expect(bandPlan.tiles).toHaveLength(3);
+    // Band tiles tightly bracket y ≈ 0.56..0.62 instead of wasting pixels on top sky or foreground
+    const [, y0, , y1] = bandPlan.tiles[0]!;
+    expect(y0 / 1080).toBeGreaterThan(0.35);
+    expect(y1 / 1080).toBeLessThan(0.82);
+  });
+
+  it("splits merged 2-horse coarse boxes and upgrades blurry full-frame cattle to zoomed horses", () => {
+    // Coarse full-frame pass: merged 2 touching left horses into 1 wide cattle box, plus blurry cattle on right
+    const coarse: Detection[] = [
+      { bbox: [0.02, 0.57, 0.095, 0.63], species: "cattle", confidence: 0.41, trackId: null },
+      { bbox: [0.65, 0.56, 0.73, 0.62], species: "cattle", confidence: 0.38, trackId: null },
+    ];
+    // Zoomed 3x band tiles resolve 2 distinct horses inside [0.02..0.095] and sharp horse at [0.65..0.73]
+    const zoomed: Detection[] = [
+      { bbox: [0.02, 0.57, 0.056, 0.63], species: "horse", confidence: 0.71, trackId: null },
+      { bbox: [0.058, 0.57, 0.095, 0.63], species: "horse", confidence: 0.68, trackId: null },
+      { bbox: [0.652, 0.56, 0.728, 0.62], species: "horse", confidence: 0.79, trackId: null },
+    ];
+
+    const merged = mergeMultiScaleDetections(coarse, zoomed, [], 0.6);
+    expect(merged).toHaveLength(3);
+    expect(merged.every((d) => d.species === "horse")).toBe(true);
+  });
+
+  it("protects large close-up foreground animals from inner tile body-part fragments", () => {
+    const largeForeground: Detection[] = [
+      { bbox: [0.2, 0.2, 0.6, 0.85], species: "sheep", confidence: 0.92, trackId: null },
+    ];
+    const innerHeadFragment: Detection[] = [
+      { bbox: [0.25, 0.28, 0.4, 0.5], species: "sheep", confidence: 0.64, trackId: null },
+    ];
+    const merged = mergeMultiScaleDetections(largeForeground, innerHeadFragment, [], 0.55);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.bbox).toEqual([0.2, 0.2, 0.6, 0.85]);
+  });
+});
 
 describe("ByteTrackLite", () => {
   it("maintains consistent track IDs across moving frames and rescues brief low-conf blur", () => {

@@ -1,6 +1,21 @@
 import { describe, it, expect } from "vitest";
-import { boxIoU, dedupDetections } from "./postprocess";
+import { boxIoU, computeRepelledDotAnchors, dedupDetections } from "./postprocess";
 import type { Detection } from "./types";
+
+describe("computeRepelledDotAnchors", () => {
+  it("separates colliding dot centers while keeping each dot inside its own animal bbox", () => {
+    const dets: Detection[] = [
+      { bbox: [0.4, 0.3, 0.46, 0.38], species: "sheep", confidence: 0.8, trackId: 1 },
+      { bbox: [0.405, 0.302, 0.465, 0.382], species: "sheep", confidence: 0.78, trackId: 2 },
+    ];
+    const pts = computeRepelledDotAnchors(dets);
+    expect(pts).toHaveLength(2);
+    const dist = Math.hypot(pts[1]![0] - pts[0]![0], pts[1]![1] - pts[0]![1]);
+    expect(dist).toBeGreaterThan(0.012);
+    expect(pts[0]![0]).toBeGreaterThanOrEqual(0.4);
+    expect(pts[0]![0]).toBeLessThanOrEqual(0.46);
+  });
+});
 
 describe("dedupDetections", () => {
   it("suppresses overlapping synonym duplicates keeping the higher confidence box", () => {

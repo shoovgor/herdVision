@@ -56,7 +56,8 @@ OCCLUSION_OVERLAP = float(os.getenv("OCCLUSION_OVERLAP", "0.15"))
 CLS_CHECK_BELOW = float(os.getenv("CLS_CHECK_BELOW", "0.45"))  # re-classify crops under this confidence
 USE_OBB = os.getenv("USE_OBB", "0") == "1"  # drone / top-down shots only
 MODEL_NAME = os.getenv("YOLO_MODEL", "yoloe-26l-seg.pt")
-COCO_MODEL_NAME = os.getenv("COCO_MODEL", "yolo26x.pt")
+# Dense-anchor YOLO11x preserves ~3-4x more touching animals in packed flocks than one-to-one NMS-free heads
+COCO_MODEL_NAME = os.getenv("COCO_MODEL", "yolo11x.pt")
 EMBED_MODEL_NAME = os.getenv("EMBED_MODEL", "google/embeddinggemma-2")
 USE_EMBEDDINGGEMMA = os.getenv("USE_EMBEDDINGGEMMA", "1") == "1"
 REID_MRL_DIM = 128  # Matryoshka 128-D slice retains ~98% of 768-D EmbeddingGemma 2 Re-ID accuracy
@@ -122,7 +123,7 @@ def load_detector():
 
 def load_coco_photo_detector():
     global active_coco_name
-    for name in (COCO_MODEL_NAME, "yolo26l.pt", "yolo11x.pt", "yolo11l.pt", "yolo11m.pt"):
+    for name in (COCO_MODEL_NAME, "yolo11x.pt", "yolo11l.pt", "yolo26x.pt", "yolo11m.pt"):
         try:
             m = YOLO(name)
             active_coco_name = name
@@ -423,8 +424,9 @@ def analyse_photo(img: np.ndarray):
                 full_boxes.append(bbox)
                 candidates.append({"bbox": bbox, "class": label, "confidence": conf})
 
-        # 2. Batched GPU tiled passes for fast (<3s) multi-scale recall
+        # 2. Batched GPU tiled passes for fast (<3s) scale-responsive recall
         def run_tiles(tile_rects, tile_conf, max_rel_area=1.0, drop_bottom_seam=False, tile_imgsz=832):
+            nonlocal candidates
             margin = 18
             ref_boxes = [c["bbox"] for c in candidates]
             valid_rects, valid_tiles = [], []
@@ -441,12 +443,13 @@ def analyse_photo(img: np.ndarray):
                 valid_tiles,
                 classes=list(COCO_LIVESTOCK.keys()),
                 conf=tile_conf,
-                iou=0.55,
+                iou=0.65,
                 imgsz=tile_imgsz,
                 batch=8,
-                max_det=200,
+                max_det=250,
                 verbose=False,
             )
+            raw_tile_dets = []
             for (x0, y0, x1, y1), r_tile in zip(valid_rects, results):
                 if r_tile.boxes is None:
                     continue
@@ -466,19 +469,46 @@ def analyse_photo(img: np.ndarray):
                     if rel_area > max_rel_area:
                         continue
                     max_ioa = max((box_ioa(gbox, fb) for fb in ref_boxes), default=0.0)
-                    max_iou = max((box_iou(gbox, fb) for fb in ref_boxes), default=0.0)
                     if touches_seam and max_ioa > 0.35:
-                        continue
-                    peeks_above = any(
-                        gbox[1] < fb[1] - 0.06 * max(1e-6, gbox[3] - gbox[1])
-                        for fb in ref_boxes
-                        if box_ioa(gbox, fb) > 0.50
-                    )
-                    if (not peeks_above and max_ioa > 0.80) or max_iou > 0.50:
                         continue
                     label = COCO_LIVESTOCK[int(r_tile.boxes.cls[i])]
                     conf = float(r_tile.boxes.conf[i])
-                    candidates.append({"bbox": gbox, "class": label, "confidence": conf})
+                    raw_tile_dets.append({"bbox": gbox, "class": label, "confidence": conf})
+
+            if not raw_tile_dets:
+                return
+
+            clean_tiles = nms_merge(raw_tile_dets, iou_thresh=0.60)
+            dropped_tile_idx = set()
+            kept_base = []
+            inv_frame = 1.0 / max(1.0, float(w * h))
+
+            for fb_item in candidates:
+                fb = fb_item["bbox"]
+                fb_area = max(0.0, fb[2] - fb[0]) * max(0.0, fb[3] - fb[1]) * inv_frame
+                if fb_area >= 0.02:
+                    kept_base.append(fb_item)
+                    for ti, td in enumerate(clean_tiles):
+                        tbox = td["bbox"]
+                        th_px = max(1e-6, tbox[3] - tbox[1])
+                        peeks_above = tbox[1] < fb[1] - 0.06 * th_px
+                        if not peeks_above and box_ioa(tbox, fb) > 0.72:
+                            dropped_tile_idx.add(ti)
+                    continue
+
+                inner = [
+                    td for ti, td in enumerate(clean_tiles)
+                    if ti not in dropped_tile_idx and (box_ioa(td["bbox"], fb) >= 0.52 or box_iou(td["bbox"], fb) >= 0.38)
+                ]
+                # Split coarse merged boxes (>=2 distinct zoomed animals inside) or upgrade with higher-res zoomed box
+                if len(inner) >= 2:
+                    continue
+                if len(inner) == 1 and inner[0]["confidence"] >= fb_item["confidence"] - 0.06:
+                    continue
+                kept_base.append(fb_item)
+
+            surviving_tiles = [td for ti, td in enumerate(clean_tiles) if ti not in dropped_tile_idx]
+            candidates = nms_merge(kept_base + surviving_tiles, iou_thresh=0.60)
 
         ov = 0.25
         xs = [(0, int(w * (0.5 + ov / 2))), (int(w * (0.5 - ov / 2)), w)]
@@ -496,7 +526,7 @@ def analyse_photo(img: np.ndarray):
 
         med_area = median_rel_box_area(candidates)
 
-        # Mutually-exclusive deep grid: pick 5x3 hillside micro-grid for tiny aerial herds, OR 4x3 for dense flocks
+        # Mutually-exclusive deep grid: pick 5x3 hillside micro-grid for tiny aerial herds, OR 4x3 + 5-col ridge zoom for dense flocks
         if len(candidates) >= 4 and med_area < 0.0038:
             m_cols = [
                 (0, int(w * 0.27)),
@@ -511,7 +541,7 @@ def analyse_photo(img: np.ndarray):
                 (int(h * 0.56), int(h * 0.94)),
             ]
             micro_rects = [(x0, y0, x1, y1) for x0, x1 in m_cols for y0, y1 in m_rows]
-            run_tiles(micro_rects, 0.15, max_rel_area=0.015, tile_imgsz=832)
+            run_tiles(micro_rects, 0.15, max_rel_area=0.015, tile_imgsz=960)
         elif len(candidates) >= 14 or (len(candidates) >= 4 and med_area < 0.008):
             cols = [
                 (0, int(w * 0.32)),
@@ -525,7 +555,25 @@ def analyse_photo(img: np.ndarray):
                 (int(h * 0.58), h),
             ]
             deep_rects = [(x0, y0, x1, y1) for x0, x1 in cols for y0, y1 in rows]
-            run_tiles(deep_rects, 0.18, max_rel_area=0.035, tile_imgsz=832)
+            run_tiles(deep_rects, 0.18, max_rel_area=0.035, tile_imgsz=960)
+
+            # Fast 5-tile upper-ridge super-zoom strip (y = 3%..46%) to separate packed back-ridge sheep
+            if len(candidates) >= 30:
+                ry0, ry1 = int(h * 0.03), int(h * 0.46)
+                ridge_cols = [
+                    (0, int(w * 0.26)),
+                    (int(w * 0.18), int(w * 0.44)),
+                    (int(w * 0.37), int(w * 0.63)),
+                    (int(w * 0.56), int(w * 0.82)),
+                    (int(w * 0.74), w),
+                ]
+                run_tiles(
+                    [(x0, ry0, x1, ry1) for x0, x1 in ridge_cols],
+                    0.17,
+                    max_rel_area=0.018,
+                    drop_bottom_seam=True,
+                    tile_imgsz=960,
+                )
         elif len(candidates) >= 5:
             hy1 = int(h * 0.55)
             horizon_rects = [
@@ -533,11 +581,11 @@ def analyse_photo(img: np.ndarray):
                 (int(w * 0.29), 0, int(w * 0.71), hy1),
                 (int(w * 0.58), 0, w, hy1),
             ]
-            run_tiles(horizon_rects, 0.24, max_rel_area=0.05, drop_bottom_seam=True, tile_imgsz=832)
+            run_tiles(horizon_rects, 0.22, max_rel_area=0.05, drop_bottom_seam=True, tile_imgsz=960)
 
-    # 3. YOLO-World pass for non-COCO species (goat, camel) + fallback if coco_photo unavailable
+    # 3. YOLOE-26 / YOLO-World pass for non-COCO species (goat, camel) + dark goats missed by COCO
     world = get_detector("primary")
-    r_w = world.predict(img, conf=max(CONF, 0.28), iou=0.55, imgsz=1024, agnostic_nms=True, max_det=300, verbose=False)[0]
+    r_w = world.predict(img, conf=0.20, iou=0.55, imgsz=1280, agnostic_nms=True, max_det=300, verbose=False)[0]
     if r_w.boxes is not None:
         for i in range(len(r_w.boxes)):
             bbox = r_w.boxes.xyxy[i].tolist()
@@ -603,8 +651,8 @@ def analyse(cam: str, img: np.ndarray, is_photo: bool = False):
             persist=True,
             tracker="bytetrack.yaml",
             classes=list(COCO_LIVESTOCK.keys()) + list(COCO_VETO.keys()),
-            conf=min(CONF, 0.22),
-            iou=0.55,
+            conf=min(CONF, 0.20),
+            iou=0.62,
             imgsz=1280,
             max_det=300,
             verbose=False,
@@ -615,8 +663,8 @@ def analyse(cam: str, img: np.ndarray, is_photo: bool = False):
             img,
             persist=True,
             tracker="bytetrack.yaml",
-            conf=min(CONF, 0.22),
-            iou=0.55,
+            conf=min(CONF, 0.20),
+            iou=0.62,
             imgsz=1024,
             agnostic_nms=True,
             verbose=False,

@@ -8,7 +8,6 @@ import {
   Download,
   Eye,
   EyeOff,
-  Home,
   ImagePlus,
   Layers,
   LoaderCircle,
@@ -37,7 +36,7 @@ import { PHOTO, normalizeResult, validatePhoto, type PastureResult } from "@/lib
 import { HttpInferenceClient, normalizeServiceUrl } from "@/lib/vision/client";
 import { detectPastureAnimalsInBrowser } from "@/lib/vision/browserDetector";
 import { detectPhotoWithYoloInBrowser } from "@/lib/vision/yoloBrowser";
-import { dedupDetections } from "@/lib/vision/postprocess";
+import { computeRepelledDotAnchors, dedupDetections } from "@/lib/vision/postprocess";
 import { SPECIES_LABEL, SPECIES_LIST, STORAGE_KEYS, VISION } from "@/lib/vision/constants";
 import type { Detection, Species } from "@/lib/vision/types";
 
@@ -119,6 +118,23 @@ function PhotoCounting() {
   const inputRef = useRef<HTMLInputElement>(null);
   const photoImgRef = useRef<HTMLImageElement>(null);
   const [photoLoaded, setPhotoLoaded] = useState(0);
+  const [photoRenderSize, setPhotoRenderSize] = useState({ w: 720, h: 480 });
+
+  useEffect(() => {
+    const el = photoImgRef.current;
+    if (!el) return;
+    const sync = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setPhotoRenderSize({ w: Math.round(rect.width), h: Math.round(rect.height) });
+      }
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [preview, photoLoaded, zoomed]);
   const { user } = useHerder();
   const [saving, setSaving] = useState(false);
   const [savedId, setSavedId] = useState<string | null>(null);
@@ -487,8 +503,10 @@ function PhotoCounting() {
 
     ctx.drawImage(img, 0, 0, w, h);
     const useDots = boxMode === "dots";
-    const dense = visibleDetections.length >= 50;
+    const dense = visibleDetections.length >= 40;
+    const ultraDense = visibleDetections.length >= 90;
     const scale = Math.max(1, w / 1200);
+    const exportAnchors = useDots ? computeRepelledDotAnchors(visibleDetections) : [];
 
     visibleDetections.forEach((d, idx) => {
       const [bx1, by1, bx2, by2] = d.bbox;
@@ -499,19 +517,20 @@ function PhotoCounting() {
       const color = displaySpeciesStyle(d.species, mergeBogMal).hex;
 
       if (useDots) {
-        const cx = x + bw * 0.5;
-        const cy = y + bh * 0.35;
-        const r = (dense ? 8 : 11) * scale;
+        const anchor = exportAnchors[idx];
+        const cx = anchor ? anchor[0] * w : x + bw * 0.5;
+        const cy = anchor ? anchor[1] * h : y + bh * 0.35;
+        const r = (ultraDense ? 6.8 : dense ? 8 : 11) * scale;
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.fillStyle = color;
         ctx.fill();
-        ctx.lineWidth = 1.6 * scale;
+        ctx.lineWidth = 1.5 * scale;
         ctx.strokeStyle = "#ffffff";
         ctx.stroke();
 
         ctx.fillStyle = "#ffffff";
-        ctx.font = `bold ${Math.round((dense ? 9 : 11) * scale)}px sans-serif`;
+        ctx.font = `bold ${Math.round((ultraDense ? 7.5 : dense ? 9 : 11) * scale)}px sans-serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(String(idx + 1), cx, cy + 0.5 * scale);
@@ -559,11 +578,41 @@ function PhotoCounting() {
     () => detections.filter((d) => d.confidence >= minConf),
     [detections, minConf],
   );
+  const responsiveDotMetrics = useMemo(() => {
+    const count = visibleDetections.length;
+    const renderW = Math.max(260, photoRenderSize.w);
+    const renderH = Math.max(180, photoRenderSize.h);
+    const sideSamples = visibleDetections
+      .map((d) =>
+        Math.min(
+          Math.abs(d.bbox[2] - d.bbox[0]) * renderW,
+          Math.abs(d.bbox[3] - d.bbox[1]) * renderH,
+        ),
+      )
+      .sort((a, b) => a - b);
+    const medianAnimalPx =
+      sideSamples.length > 0 ? (sideSamples[Math.floor(sideSamples.length / 2)] ?? 32) : 32;
+    const densityCapPx =
+      count >= 90 ? renderW / 54 : count >= 40 ? renderW / 42 : renderW / 28;
+    const diameterPx = Math.round(
+      Math.max(9, Math.min(22, Math.min(densityCapPx, Math.max(10, medianAnimalPx * 0.56)))),
+    );
+    const fontPx = Math.max(6.5, Math.min(11, Math.round(diameterPx * 0.52 * 2) / 2));
+    const minDistNorm = (diameterPx + 2.5) / renderW;
+    return { diameterPx, fontPx, minDistNorm, uiScale: Math.max(0.75, Math.min(1.25, renderW / 720)) };
+  }, [visibleDetections, photoRenderSize.w, photoRenderSize.h]);
+
+  const dotAnchors = useMemo(
+    () =>
+      boxMode === "dots"
+        ? computeRepelledDotAnchors(visibleDetections, responsiveDotMetrics.minDistNorm)
+        : [],
+    [boxMode, visibleDetections, responsiveDotMetrics.minDistNorm],
+  );
   const reidCurrentAnimals = useMemo(
     () => entries.map((e) => ({ species: e.species, count: e.count })),
     [entries],
   );
-  const isMegaFlock = visibleDetections.length >= 50;
   const result = buildResult();
   const total = result?.animals.reduce((n, a) => n + a.count, 0) ?? 0;
   const bogTotal = entries.filter((e) => BOG_SPECIES_NAMES.has(e.species)).reduce((n, e) => n + e.count, 0);
@@ -580,12 +629,7 @@ function PhotoCounting() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" asChild>
-            <Link to="/">
-              <Home className="h-4 w-4" /> Хянах самбар
-            </Link>
-          </Button>
-          <Button variant="outline" asChild>
-            <Link to="/">
+            <Link to="/" search={{ view: "stream" }}>
               <Camera className="h-4 w-4" /> Шууд тоолох
             </Link>
           </Button>
@@ -676,6 +720,14 @@ function PhotoCounting() {
                         const dimmed = hoveredIdx !== null && !isHovered;
 
                         if (boxMode === "dots") {
+                          const minBx = Math.min(x1, x2);
+                          const minBy = Math.min(y1, y2);
+                          const absBw = Math.max(1e-5, Math.abs(x2 - x1));
+                          const absBh = Math.max(1e-5, Math.abs(y2 - y1));
+                          const anchor = dotAnchors[i];
+                          const relDotLeft = anchor ? `${((anchor[0] - minBx) / absBw) * 100}%` : "50%";
+                          const relDotTop = anchor ? `${((anchor[1] - minBy) / absBh) * 100}%` : "35%";
+
                           return (
                             <div
                               key={`${d.trackId ?? i}-${x1}-${y1}`}
@@ -689,14 +741,21 @@ function PhotoCounting() {
                               <div
                                 onMouseEnter={() => setHoveredIdx(i)}
                                 onMouseLeave={() => setHoveredIdx(null)}
-                                className={`pointer-events-auto absolute left-1/2 top-[35%] -translate-x-1/2 -translate-y-1/2 flex items-center justify-center shadow-md transition-transform ${
+                                style={
+                                  isHovered
+                                    ? { left: relDotLeft, top: relDotTop }
+                                    : {
+                                        left: relDotLeft,
+                                        top: relDotTop,
+                                        height: `${responsiveDotMetrics.diameterPx}px`,
+                                        minWidth: `${responsiveDotMetrics.diameterPx}px`,
+                                        fontSize: `${responsiveDotMetrics.fontPx}px`,
+                                      }
+                                }
+                                className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 flex items-center justify-center shadow-md transition-transform ${
                                   isHovered
                                     ? `gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold text-white ${style.badge} ring-2 ring-white scale-110`
-                                    : `${
-                                        isMegaFlock
-                                          ? "h-3.5 min-w-3.5 rounded-full px-0.5 text-[7.5px]"
-                                          : "h-5 min-w-5 rounded-full px-1 text-[9px]"
-                                      } font-bold text-white ${style.badge} ${
+                                    : `rounded-full px-0.5 leading-none font-bold text-white ${style.badge} ${
                                         isLowConf ? "ring-1 ring-dashed ring-white/75 opacity-85" : "ring-1 ring-white/90"
                                       }`
                                 }`}
@@ -737,7 +796,10 @@ function PhotoCounting() {
                             } ${isHovered ? "z-20 ring-2 ring-white/80" : "z-10"} ${dimmed ? "opacity-45" : "opacity-100"}`}
                           >
                             <span
-                              className={`absolute left-0.5 top-0.5 flex items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-[2px] ${style.badge}`}
+                              style={{
+                                fontSize: `${Math.round((visibleDetections.length >= 24 ? 8.5 : 10) * responsiveDotMetrics.uiScale * 2) / 2}px`,
+                              }}
+                              className={`absolute left-0.5 top-0.5 flex items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 font-semibold leading-none text-white shadow-sm backdrop-blur-[2px] ${style.badge}`}
                             >
                               {boxMode === "labels" || isHovered ? (
                                 <>

@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -58,7 +58,25 @@ import { SPECIES_LABEL, STORAGE_KEYS, VISION } from "@/lib/vision/constants";
 import { BrowserYoloStreamDetector, warmupBrowserYolo } from "@/lib/vision/yoloBrowser";
 import type { CameraRole, Detection, FrameResult, SessionStatus, Species } from "@/lib/vision/types";
 
+export interface HomeSearch {
+  view?: "stream" | undefined;
+  mode?: "camera" | "upload" | "example" | undefined;
+}
+
 export const Route = createFileRoute("/")({
+  validateSearch: (search: Record<string, unknown>): HomeSearch => {
+    const view = search["view"] === "stream" ? "stream" : undefined;
+    const rawMode = search["mode"];
+    const mode =
+      rawMode === "camera" || rawMode === "upload" || rawMode === "example"
+        ? rawMode
+        : undefined;
+    if (!view && !mode) return {};
+    return {
+      ...(view ? { view } : {}),
+      ...(mode ? { mode } : {}),
+    };
+  },
   head: () => ({
     meta: [
       { title: "Малын тоо толгойн ухаалаг бүртгэл — HerdVision" },
@@ -119,8 +137,10 @@ function groupDisplaySpecies(
 
 function LiveCounting() {
   const { user } = useHerder();
-  const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  const [streamKind, setStreamKind] = useState<StreamInputKind>("camera");
+  const navigate = useNavigate();
+  const search = Route.useSearch();
+  const workspaceOpen = search.view === "stream";
+  const [streamKind, setStreamKind] = useState<StreamInputKind>(search.mode ?? "camera");
   const [file, setFile] = useState<File | null>(null);
   const [facing, setFacing] = useState<"environment" | "user">("environment");
   const [cameraOn, setCameraOn] = useState(false);
@@ -190,7 +210,35 @@ function LiveCounting() {
     }
   }, []);
 
-  // Pre-warm in-browser YOLO26n whenever entering real camera or uploaded-video mode
+  useEffect(() => {
+    if (search.mode && search.mode !== streamKind) {
+      setStatus("idle");
+      setError(null);
+      if (search.mode !== "camera") setCameraOn(false);
+      counter.current.reset();
+      gateCounter.current.reset();
+      browserDetector.current.reset();
+      world.reset();
+      setDets({ primary: [], secondary: [] });
+      setStreamKind(search.mode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search.mode]);
+
+  useEffect(() => {
+    if (workspaceOpen) return;
+    setStatus("idle");
+    setCameraOn(false);
+    setError(null);
+    counter.current.reset();
+    gateCounter.current.reset();
+    browserDetector.current.reset();
+    world.reset();
+    setDets({ primary: [], secondary: [] });
+    setElapsed(0);
+  }, [workspaceOpen, world]);
+
+  // Pre-warm in-browser YOLO11n whenever entering real camera or uploaded-video mode
   useEffect(() => {
     if (!workspaceOpen || animated || engine !== "browser") return;
     if (localModelStatus === "ready" || localModelStatus === "loading") return;
@@ -366,7 +414,7 @@ function LiveCounting() {
           } else if (++errors >= VISION.MAX_CONSECUTIVE_ERRORS) {
             setError(
               http
-                ? "Colab сервертэй холбогдож чадсангүй. «Төхөөрөмж дээр (YOLO26n)» горим руу шилжих эсвэл серверийн хаягаа шалгана уу."
+                ? "Colab сервертэй холбогдож чадсангүй. «Төхөөрөмж дээр (YOLO11n)» горим руу шилжих эсвэл серверийн хаягаа шалгана уу."
                 : "Төхөөрөмж дээрх хиймэл оюуны загварыг ачаалахад алдаа гарлаа. Хуудсаа дахин ачаална уу.",
             );
             setStatus("failed");
@@ -434,6 +482,7 @@ function LiveCounting() {
     if (nextKind !== "camera") setCameraOn(false);
     resetAllCounters();
     setStreamKind(nextKind);
+    void navigate({ to: "/", search: { view: "stream", mode: nextKind }, replace: true });
   };
 
   const start = async () => {
@@ -452,7 +501,7 @@ function LiveCounting() {
     }
     if (useServer && !hasUrl) {
       setAdvanced(true);
-      setError("Colab серверийн зөв хаяг оруулна уу, эсвэл «Төхөөрөмж дээр (YOLO26n)» хөдөлгүүрийг сонгоно уу.");
+      setError("Colab серверийн зөв хаяг оруулна уу, эсвэл «Төхөөрөмж дээр (YOLO11n)» хөдөлгүүрийг сонгоно уу.");
       return;
     }
 
@@ -528,9 +577,9 @@ function LiveCounting() {
   const backToHome = () => {
     setStatus("idle");
     setCameraOn(false);
-    setWorkspaceOpen(false);
     setError(null);
     resetAllCounters();
+    void navigate({ to: "/", search: {} });
   };
 
   if (!workspaceOpen) {
@@ -538,19 +587,19 @@ function LiveCounting() {
       <HomeTwoChoices
         onOpenStream={(initialKind) => {
           setStreamKind(initialKind);
-          setWorkspaceOpen(true);
+          void navigate({ to: "/", search: { view: "stream", mode: initialKind } });
         }}
       />
     );
   }
 
   return (
-    <main className="mx-auto max-w-3xl px-4 py-5 md:py-8">
-      <header className="mb-4 flex items-center justify-between gap-3">
+    <main className="mx-auto w-full max-w-6xl px-3 py-4 sm:px-6 md:py-7 lg:px-8">
+      <header className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
           onClick={backToHome}
-          className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+          className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground sm:text-sm"
         >
           <ArrowLeft className="h-4 w-4" /> Үндсэн сонголт
         </button>
@@ -565,13 +614,13 @@ function LiveCounting() {
                 <>
                   <Cpu className="h-3.5 w-3.5 text-primary" />
                   {localModelStatus === "loading"
-                    ? "YOLO26n ачаалж байна…"
-                    : `YOLO26n (${localBackend === "webgpu" ? "WebGPU" : "WASM"})`}
+                    ? "YOLO11n ачаалж байна…"
+                    : `YOLO11n (${localBackend === "webgpu" ? "WebGPU" : "WASM"})`}
                 </>
               )}
             </span>
           )}
-          <span className={`rounded-full px-4 py-1.5 text-sm font-semibold ${STATUS[status].tone}`}>
+          <span className={`rounded-full px-3 py-1 text-xs font-semibold sm:px-4 sm:py-1.5 sm:text-sm ${STATUS[status].tone}`}>
             {STATUS[status].label}
           </span>
         </div>
@@ -620,6 +669,7 @@ function LiveCounting() {
               resetAllCounters();
               setFile(f);
               setStreamKind("upload");
+              void navigate({ to: "/", search: { view: "stream", mode: "upload" }, replace: true });
             }}
           />
         </label>
@@ -660,7 +710,7 @@ function LiveCounting() {
               ) : (
                 <Cpu className="h-3.5 w-3.5" />
               )}
-              Төхөөрөмж дээр (YOLO26n)
+              Төхөөрөмж дээр (YOLO11n)
             </button>
             <button
               type="button"
@@ -686,564 +736,569 @@ function LiveCounting() {
         </div>
       )}
 
-      <section className="space-y-4">
-        <div className={`grid gap-4 ${dual ? "md:grid-cols-2" : ""}`}>
-          <ObservationStage
-            ref={stageRef}
-            title={
-              streamKind === "camera"
-                ? "Шууд камер"
-                : animated
-                  ? "Хангайн бэлчээр · Жишээ сүрэг"
-                  : file?.name ?? "Сонгосон бичлэг"
-            }
-            source={source}
-            demoWorld={animated ? world : null}
-            detections={dets.primary}
-            connected={running}
-            onFlipCamera={
-              streamKind === "camera" && cameraOn
-                ? () => setFacing((f) => (f === "environment" ? "user" : "environment"))
-                : undefined
-            }
-            gate={effectiveCountMethod === "gate" ? gate : null}
-            onGateChange={effectiveCountMethod === "gate" ? setGate : undefined}
-            recentCrossings={recentCrossings}
-            countedTrackIds={countedIds}
-            mergeBogMal={mergeBogMal}
-          />
-          {dual && animated && (
+      <section className={`grid gap-5 ${dual ? "" : "lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start"}`}>
+        <div className="min-w-0 space-y-3.5">
+          <div className={`grid gap-4 ${dual ? "md:grid-cols-2" : ""}`}>
             <ObservationStage
-              title="Камер Б · Туслах өнцөг"
-              source={null}
-              demoWorld={world}
-              demoCamera="secondary"
-              detections={dets.secondary}
+              ref={stageRef}
+              title={
+                streamKind === "camera"
+                  ? "Шууд камер"
+                  : animated
+                    ? "Хангайн бэлчээр · Жишээ сүрэг"
+                    : file?.name ?? "Сонгосон бичлэг"
+              }
+              source={source}
+              demoWorld={animated ? world : null}
+              detections={dets.primary}
               connected={running}
+              onFlipCamera={
+                streamKind === "camera" && cameraOn
+                  ? () => setFacing((f) => (f === "environment" ? "user" : "environment"))
+                  : undefined
+              }
+              gate={effectiveCountMethod === "gate" ? gate : null}
+              onGateChange={effectiveCountMethod === "gate" ? setGate : undefined}
+              recentCrossings={recentCrossings}
+              countedTrackIds={countedIds}
               mergeBogMal={mergeBogMal}
             />
+            {dual && animated && (
+              <ObservationStage
+                title="Камер Б · Туслах өнцөг"
+                source={null}
+                demoWorld={world}
+                demoCamera="secondary"
+                detections={dets.secondary}
+                connected={running}
+                mergeBogMal={mergeBogMal}
+              />
+            )}
+            {dual && !animated && (
+              <CameraFeed
+                ref={secondaryRef}
+                title="Камер Б · Туслах өнцөг"
+                deviceId={camB}
+                detections={dets.secondary}
+                connected={running}
+              />
+            )}
+          </div>
+
+          {/* Gate-Line & Responsive Scale Toolbar */}
+          {!dual && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border bg-card px-3 py-2.5 shadow-soft sm:px-3.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCountMethod("gate")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                    effectiveCountMethod === "gate"
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-secondary/70 text-secondary-foreground hover:bg-secondary"
+                  }`}
+                >
+                  <SplitSquareVertical className="h-3.5 w-3.5" /> Шугамаар
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCountMethod("scene")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                    effectiveCountMethod === "scene"
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-secondary/70 text-secondary-foreground hover:bg-secondary"
+                  }`}
+                >
+                  <Scan className="h-3.5 w-3.5" /> Талбайгаар
+                </button>
+
+                {effectiveCountMethod === "gate" && (
+                  <>
+                    <span className="mx-0.5 h-4 w-px bg-border" />
+                    <button
+                      type="button"
+                      onClick={flipGateDirection}
+                      title="Тоолох сумны чиглэлийг эсрэг тийш эргүүлэх"
+                      className="inline-flex items-center gap-1 rounded-lg border bg-background px-2.5 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary"
+                    >
+                      <ArrowLeftRight className="h-3.5 w-3.5" /> Чиглэл солих
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGate(DEFAULT_VERTICAL_GATE)}
+                      className="rounded-lg border bg-background px-2 py-1.5 text-xs font-medium hover:bg-secondary"
+                    >
+                      Босоо
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGate(DEFAULT_HORIZONTAL_GATE)}
+                      className="rounded-lg border bg-background px-2 py-1.5 text-xs font-medium hover:bg-secondary"
+                    >
+                      Хэвтээ
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {effectiveCountMethod === "gate" && (
+                  <select
+                    aria-label="Шугамаар тоолох чиглэл"
+                    value={gateDirMode}
+                    onChange={(e) => setGateDirMode(e.target.value as GateCountDirectionMode)}
+                    className="h-7 rounded-lg border bg-background px-2 text-xs font-medium"
+                  >
+                    <option value="forward">Нэг чиглэл (→)</option>
+                    <option value="net">Цэвэр (Орсон − Буцсан)</option>
+                    <option value="both">Хоёр тал (⇄)</option>
+                  </select>
+                )}
+                {!animated && (
+                  <button
+                    type="button"
+                    onClick={() => setWideScene((w) => (w === "on" ? "auto" : "on"))}
+                    title="Малын хэмжээнд автоматаар дасан зохицох (Ойр 1× · Дунд 2× · Алсын сүрэг 3×) эсвэл 3× томруулалтыг түгжих"
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                      wideScene === "on"
+                        ? "bg-amber-500/20 text-amber-800 dark:text-amber-300"
+                        : "border bg-background text-muted-foreground hover:bg-secondary"
+                    }`}
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" />
+                    {wideScene === "on" ? "Алсын сүрэг: 3×" : "Масштаб: Автомат"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMergeBogMal((m) => !m)}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                    mergeBogMal
+                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                      : "border bg-background text-muted-foreground"
+                  }`}
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  {mergeBogMal ? "Бог мал: Нэгтгэсэн" : "Хонь/Ямаа тусдаа"}
+                </button>
+              </div>
+            </div>
           )}
-          {dual && !animated && (
-            <CameraFeed
-              ref={secondaryRef}
-              title="Камер Б · Туслах өнцөг"
-              deviceId={camB}
-              detections={dets.secondary}
-              connected={running}
+
+          {effectiveCountMethod === "gate" &&
+            gateDirMode === "forward" &&
+            gateEstimate.forward === 0 &&
+            gateEstimate.reverse >= 2 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-medium text-foreground">
+                <span>Сүрэг сумны эсрэг чиглэлд ({gateEstimate.reverse} толгой) шилжиж байна.</span>
+                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={flipGateDirection}>
+                  <ArrowLeftRight className="h-3.5 w-3.5" /> Чиглэл солих
+                </Button>
+              </div>
+            )}
+
+          {streamKind === "camera" && !cameraOn && (
+            <Button size="lg" className="h-12 w-full text-sm sm:h-14 sm:text-base" onClick={enableCamera}>
+              <Camera /> Камер идэвхжүүлэх
+            </Button>
+          )}
+          {streamKind === "camera" && cameraOn && (
+            <p className="text-center text-xs text-muted-foreground">
+              Шар шугамын хоёр үзүүрийг чирж хаалга эсвэл малын замд байрлуулна уу. Сумны дагуу өнгөрсөн мал бүр нэг удаа бүртгэгдэнэ.
+            </p>
+          )}
+
+          {streamKind === "upload" && file && (
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const v = stageRef.current?.video();
+                  if (v) v.paused ? v.play() : v.pause();
+                }}
+              >
+                <Play /> / <Pause /> Тоглуулах
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const v = stageRef.current?.video();
+                  resetAllCounters();
+                  if (v) {
+                    v.currentTime = 0;
+                    v.play().catch(() => {});
+                  }
+                }}
+              >
+                <RotateCcw /> Эхнээс нь тоолох
+              </Button>
+            </div>
+          )}
+
+          {error && (
+            <div className="rounded-xl bg-destructive/10 p-4 text-sm text-destructive">
+              <p>{error}</p>
+              {status === "failed" && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button variant="outline" size="sm" onClick={start}>
+                    <RefreshCw /> Дахин оролдох
+                  </Button>
+                  {useServer && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setEngine("browser");
+                        setError(null);
+                        setStatus("idle");
+                      }}
+                    >
+                      <Cpu /> Төхөөрөмж дээр (YOLO11n) ашиглах
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {calibrating && (
+            <CalibrationPanel
+              snapshot={async () => (await stageRef.current?.capture()) ?? null}
+              onSave={saveCalibration}
+              onCancel={() => setCalibrating(false)}
+            />
+          )}
+
+          {status === "completed" && !animated && (
+            <HerdReIdPanel
+              userId={user?.id ?? null}
+              sourceElement={stageRef.current?.frameElement() ?? null}
+              detections={dets.primary}
+              currentAnimals={groupedSpecies.entries.map(([species, count]) => ({ species, count }))}
             />
           )}
         </div>
 
-        {/* Gate-Line & Counting Mode Toolbar */}
-        {!dual && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border bg-card px-3.5 py-2.5 shadow-soft">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setCountMethod("gate")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                  effectiveCountMethod === "gate"
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-secondary/70 text-secondary-foreground hover:bg-secondary"
-                }`}
-              >
-                <SplitSquareVertical className="h-3.5 w-3.5" /> Шугамаар
-              </button>
-              <button
-                type="button"
-                onClick={() => setCountMethod("scene")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                  effectiveCountMethod === "scene"
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-secondary/70 text-secondary-foreground hover:bg-secondary"
-                }`}
-              >
-                <Scan className="h-3.5 w-3.5" /> Талбайгаар
-              </button>
-
-              {effectiveCountMethod === "gate" && (
-                <>
-                  <span className="mx-0.5 h-4 w-px bg-border" />
-                  <button
-                    type="button"
-                    onClick={flipGateDirection}
-                    title="Тоолох сумны чиглэлийг эсрэг тийш эргүүлэх"
-                    className="inline-flex items-center gap-1 rounded-lg border bg-background px-2.5 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary"
-                  >
-                    <ArrowLeftRight className="h-3.5 w-3.5" /> Чиглэл солих
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setGate(DEFAULT_VERTICAL_GATE)}
-                    className="rounded-lg border bg-background px-2 py-1.5 text-xs font-medium hover:bg-secondary"
-                  >
-                    Босоо
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setGate(DEFAULT_HORIZONTAL_GATE)}
-                    className="rounded-lg border bg-background px-2 py-1.5 text-xs font-medium hover:bg-secondary"
-                  >
-                    Хэвтээ
-                  </button>
-                </>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {effectiveCountMethod === "gate" && (
-                <select
-                  aria-label="Шугамаар тоолох чиглэл"
-                  value={gateDirMode}
-                  onChange={(e) => setGateDirMode(e.target.value as GateCountDirectionMode)}
-                  className="h-7 rounded-lg border bg-background px-2 text-xs font-medium"
-                >
-                  <option value="forward">Нэг чиглэл (→)</option>
-                  <option value="net">Цэвэр (Орсон − Буцсан)</option>
-                  <option value="both">Хоёр тал (⇄)</option>
-                </select>
-              )}
-              {!animated && (
-                <button
-                  type="button"
-                  onClick={() => setWideScene((w) => (w === "on" ? "auto" : "on"))}
-                  title="Алсын хөндий, өтгөн сүргийн бичлэгт жижиг малыг 2× томруулж илрүүлэх"
-                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                    wideScene === "on"
-                      ? "bg-amber-500/20 text-amber-800 dark:text-amber-300"
-                      : "border bg-background text-muted-foreground hover:bg-secondary"
-                  }`}
-                >
-                  <ZoomIn className="h-3.5 w-3.5" />
-                  {wideScene === "on" ? "Алсын сүрэг: 2×" : "Алсын сүрэг"}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setMergeBogMal((m) => !m)}
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                  mergeBogMal
-                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                    : "border bg-background text-muted-foreground"
-                }`}
-              >
-                <Layers className="h-3.5 w-3.5" />
-                {mergeBogMal ? "Бог мал: Нэгтгэсэн" : "Хонь/Ямаа тусдаа"}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {effectiveCountMethod === "gate" &&
-          gateDirMode === "forward" &&
-          gateEstimate.forward === 0 &&
-          gateEstimate.reverse >= 2 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-medium text-foreground">
-              <span>Сүрэг сумны эсрэг чиглэлд ({gateEstimate.reverse} толгой) шилжиж байна.</span>
-              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={flipGateDirection}>
-                <ArrowLeftRight className="h-3.5 w-3.5" /> Чиглэл солих
-              </Button>
-            </div>
-          )}
-
-        {streamKind === "camera" && !cameraOn && (
-          <Button size="lg" className="h-14 w-full text-base" onClick={enableCamera}>
-            <Camera /> Камер идэвхжүүлэх
-          </Button>
-        )}
-        {streamKind === "camera" && cameraOn && (
-          <p className="text-center text-xs text-muted-foreground">
-            Шар шугамын хоёр үзүүрийг чирж хаалга эсвэл малын замд байрлуулна уу. Сумны дагуу өнгөрсөн мал бүр нэг удаа бүртгэгдэнэ.
-          </p>
-        )}
-
-        {streamKind === "upload" && file && (
-          <div className="flex items-center justify-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                const v = stageRef.current?.video();
-                if (v) v.paused ? v.play() : v.pause();
-              }}
-            >
-              <Play /> / <Pause /> Тоглуулах
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                const v = stageRef.current?.video();
-                resetAllCounters();
-                if (v) {
-                  v.currentTime = 0;
-                  v.play().catch(() => {});
-                }
-              }}
-            >
-              <RotateCcw /> Эхнээс нь тоолох
-            </Button>
-          </div>
-        )}
-
-        {status !== "completed" ? (
-          <div className="flex gap-3">
-            {!running ? (
-              <Button
-                size="lg"
-                className="h-14 flex-1 text-base"
-                onClick={start}
-                disabled={streamKind === "upload" && !file}
-              >
-                <Play /> {status === "paused" ? "Үргэлжлүүлэх" : "Тооллого эхлүүлэх"}
-              </Button>
-            ) : (
-              <Button
-                size="lg"
-                variant="secondary"
-                className="h-14 flex-1 text-base"
-                onClick={() => {
-                  stageRef.current?.video()?.pause();
-                  setStatus("paused");
-                }}
-              >
-                <Pause /> Түр зогсоох
-              </Button>
-            )}
-            <Button
-              size="lg"
-              variant="outline"
-              className="h-14 px-6 text-base"
-              disabled={status === "idle"}
-              onClick={() => void finish()}
-            >
-              <Square /> Дуусгах
-            </Button>
-          </div>
-        ) : (
-          <div className="rounded-2xl border bg-card p-5 shadow-soft">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-semibold">Тооллогын нэгдсэн дүн</h2>
-              <span className="rounded-full bg-secondary px-3 py-0.5 text-xs font-medium">
-                {effectiveCountMethod === "gate" ? "Шугамаар бүртгэсэн" : "Талбайгаар бүртгэсэн"}
-              </span>
-            </div>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Ажигласан хугацаа: {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")} минут.
-              {animated && " (Жишээ загварчлалын горим)"}
-            </p>
-            <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
-              <div>
-                <p className="font-display text-5xl font-semibold tabular-nums">{final}</p>
-                {(groupedSpecies.bogCount > 0 || groupedSpecies.bodCount > 0) && (
-                  <div className="mt-2 flex flex-wrap gap-1.5 text-xs font-semibold">
-                    <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-emerald-700 dark:text-emerald-300">
-                      Бог мал: {groupedSpecies.bogCount}
-                    </span>
-                    <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-amber-700 dark:text-amber-300">
-                      Бод мал: {groupedSpecies.bodCount}
-                    </span>
+        {/* Right / Secondary Column: Live Count Display, Session Controls & Advanced Settings */}
+        <aside className={`min-w-0 space-y-4 ${dual ? "" : "lg:sticky lg:top-16"}`}>
+          {status !== "completed" ? (
+            <>
+              <div className="rounded-2xl bg-forest p-4 text-stage-foreground shadow-soft sm:p-5">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <p className="text-xs opacity-75 sm:text-sm">
+                      {effectiveCountMethod === "gate" ? "Шугамаар өнгөрсөн малын тоо" : "Бүртгэгдсэн нийт малын тоо"}
+                    </p>
+                    <p className="mt-0.5 font-display text-4xl font-semibold tabular-nums sm:text-5xl">
+                      {activeTotal}
+                    </p>
+                    {effectiveCountMethod === "gate" && (gateEstimate.forward > 0 || gateEstimate.reverse > 0) && (
+                      <p className="mt-1 text-xs opacity-80">
+                        Сумны дагуу (→): {gateEstimate.forward} · Эсрэг (←): {gateEstimate.reverse}
+                      </p>
+                    )}
                   </div>
-                )}
-              </div>
-              <div className="flex flex-wrap justify-end gap-2">
-                {groupedSpecies.entries.map(([label, n]) => (
-                  <span key={label} className="rounded-full bg-secondary px-3 py-1 text-sm font-medium">
-                    {label}: {n}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor="manual-count" className="block text-sm font-medium">
-                  Тоог гараар баталгаажуулж засах
-                </label>
-                <Input
-                  id="manual-count"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={5}
-                  className="mt-1.5 h-11 text-base"
-                  placeholder={String(activeTotal)}
-                  value={manual}
-                  onChange={(e) => setManual(e.target.value)}
-                  aria-invalid={!!manualValidation.error}
-                />
-                {manualValidation.error && (
-                  <p className="mt-1 text-xs text-destructive">{manualValidation.error}</p>
-                )}
-              </div>
-              <div>
-                <div className="flex items-center justify-between">
-                  <label htmlFor="live-notes" className="block text-sm font-medium">
-                    Тэмдэглэл
-                  </label>
-                  <span className="text-[11px] text-muted-foreground">
-                    {notes.length}/{LIMITS.MAX_NOTES_LEN}
-                  </span>
+                  <div className="flex flex-col items-end gap-1.5">
+                    <div className="flex flex-wrap justify-end gap-1.5">
+                      {groupedSpecies.entries.map(([label, n]) => (
+                        <span key={label} className="rounded-full bg-stage-foreground/15 px-2.5 py-0.5 text-xs font-medium sm:text-sm">
+                          {label} {n}
+                        </span>
+                      ))}
+                    </div>
+                    {(groupedSpecies.bogCount > 0 || groupedSpecies.bodCount > 0) && (
+                      <p className="text-xs opacity-80">
+                        Бог мал: {groupedSpecies.bogCount} · Бод мал: {groupedSpecies.bodCount}
+                      </p>
+                    )}
+                  </div>
                 </div>
-                <Input
-                  id="live-notes"
-                  maxLength={LIMITS.MAX_NOTES_LEN}
-                  className="mt-1.5 h-11 text-sm"
-                  placeholder="Хашааны гарах хаалга, оройн тооллого..."
-                  value={notes}
-                  onChange={(e) => setNotes(sanitizeNotes(e.target.value))}
-                />
+                <p className="mt-2.5 text-xs opacity-70">
+                  {animated
+                    ? "Хангайн бэлчээрийн жишээ загварчлал — тоолох шугамыг чирж эсвэл чиглэлийг сольж туршина уу."
+                    : effectiveCountMethod === "gate"
+                      ? "Тоолох шугам давсан мал бүр нэг удаа бүртгэгдэж, ногоон (✓) тэмдэглэгээтэй болно."
+                      : "Ажиглалтын талбайд илэрсэн давхардалгүй малын тоо."}
+                </p>
               </div>
-            </div>
 
-            {!animated && (
-              <div className="mt-4">
-                {savedId ? (
-                  <div className="flex items-center justify-between rounded-xl bg-emerald-500/15 px-4 py-3 text-sm font-medium text-emerald-800 dark:text-emerald-200">
-                    <span className="flex items-center gap-2">
-                      <CheckCircle2 className="h-4 w-4" /> Тооллогын бүртгэл амжилттай хадгалагдлаа.
-                    </span>
-                    <Link to="/account" className="underline">
-                      Миний бүртгэл →
-                    </Link>
-                  </div>
-                ) : user ? (
+              <div className="flex gap-2.5">
+                {!running ? (
                   <Button
                     size="lg"
-                    className="h-12 w-full"
-                    disabled={saving || final <= 0 || !!manualValidation.error}
-                    onClick={handleSaveRecord}
+                    className="h-13 flex-1 text-sm sm:h-14 sm:text-base"
+                    onClick={start}
+                    disabled={streamKind === "upload" && !file}
                   >
-                    {saving ? <Loader2 className="animate-spin" /> : <Save />}
-                    Бүртгэлд хадгалах
+                    <Play /> {status === "paused" ? "Үргэлжлүүлэх" : "Тооллого эхлүүлэх"}
                   </Button>
                 ) : (
-                  <Link
-                    to="/auth"
-                    className="flex h-11 w-full items-center justify-center rounded-xl border bg-secondary/50 text-sm font-medium hover:bg-secondary"
-                  >
-                    Хадгалахын тулд системд нэвтрэх →
-                  </Link>
-                )}
-              </div>
-            )}
-
-            <Button
-              size="lg"
-              variant={animated || savedId ? "default" : "outline"}
-              className="mt-3 h-12 w-full"
-              onClick={() => {
-                setStatus("idle");
-                resetAllCounters();
-              }}
-            >
-              <RotateCcw /> Шинэ тооллого эхлүүлэх
-            </Button>
-
-            {!animated && (
-              <div className="mt-4">
-                <HerdReIdPanel
-                  userId={user?.id ?? null}
-                  sourceElement={stageRef.current?.frameElement() ?? null}
-                  detections={dets.primary}
-                  currentAnimals={groupedSpecies.entries.map(([species, count]) => ({ species, count }))}
-                />
-              </div>
-            )}
-          </div>
-        )}
-
-        {status !== "completed" && (
-          <div className="rounded-2xl bg-forest p-5 text-stage-foreground shadow-soft">
-            <div className="flex flex-wrap items-end justify-between gap-3">
-              <div>
-                <p className="text-sm opacity-75">
-                  {effectiveCountMethod === "gate" ? "Шугамаар өнгөрсөн малын тоо" : "Бүртгэгдсэн нийт малын тоо"}
-                </p>
-                <p className="font-display text-5xl font-semibold tabular-nums">{activeTotal}</p>
-                {effectiveCountMethod === "gate" && (gateEstimate.forward > 0 || gateEstimate.reverse > 0) && (
-                  <p className="mt-1 text-xs opacity-80">
-                    Сумны дагуу (→): {gateEstimate.forward} · Эсрэг чиглэл (←): {gateEstimate.reverse}
-                  </p>
-                )}
-              </div>
-              <div className="flex flex-col items-end gap-2">
-                <div className="flex flex-wrap justify-end gap-2">
-                  {groupedSpecies.entries.map(([label, n]) => (
-                    <span key={label} className="rounded-full bg-stage-foreground/15 px-3 py-1 text-sm font-medium">
-                      {label} {n}
-                    </span>
-                  ))}
-                </div>
-                {(groupedSpecies.bogCount > 0 || groupedSpecies.bodCount > 0) && (
-                  <p className="text-xs opacity-80">
-                    Бог мал: {groupedSpecies.bogCount} · Бод мал: {groupedSpecies.bodCount}
-                  </p>
-                )}
-              </div>
-            </div>
-            <p className="mt-2 text-xs opacity-70">
-              {animated
-                ? "Хангайн бэлчээрийн жишээ загварчлал — тоолох шугамыг чирж эсвэл чиглэлийг сольж туршина уу."
-                : effectiveCountMethod === "gate"
-                  ? "Тоолох шугам давсан мал бүр нэг удаа бүртгэгдэж, ногоон (✓) тэмдэглэгээтэй болно."
-                  : "Ажиглалтын талбайд илэрсэн давхардалгүй малын тоо."}
-            </p>
-          </div>
-        )}
-
-        {error && (
-          <div className="rounded-xl bg-destructive/10 p-4 text-sm text-destructive">
-            <p>{error}</p>
-            {status === "failed" && (
-              <div className="mt-3 flex flex-wrap gap-2">
-                <Button variant="outline" size="sm" onClick={start}>
-                  <RefreshCw /> Дахин оролдох
-                </Button>
-                {useServer && (
                   <Button
+                    size="lg"
                     variant="secondary"
-                    size="sm"
+                    className="h-13 flex-1 text-sm sm:h-14 sm:text-base"
                     onClick={() => {
-                      setEngine("browser");
-                      setError(null);
-                      setStatus("idle");
+                      stageRef.current?.video()?.pause();
+                      setStatus("paused");
                     }}
                   >
-                    <Cpu /> Төхөөрөмж дээр (YOLO26n) ашиглах
+                    <Pause /> Түр зогсоох
                   </Button>
                 )}
+                <Button
+                  size="lg"
+                  variant="outline"
+                  className="h-13 px-4 text-sm sm:h-14 sm:px-5 sm:text-base"
+                  disabled={status === "idle"}
+                  onClick={() => void finish()}
+                >
+                  <Square /> Дуусгах
+                </Button>
               </div>
-            )}
-          </div>
-        )}
-
-        {calibrating && (
-          <CalibrationPanel
-            snapshot={async () => (await stageRef.current?.capture()) ?? null}
-            onSave={saveCalibration}
-            onCancel={() => setCalibrating(false)}
-          />
-        )}
-
-        <div className="rounded-2xl border bg-card shadow-soft">
-          <button
-            type="button"
-            className="flex w-full items-center justify-between p-4 text-sm font-semibold"
-            onClick={() => setAdvanced((a) => !a)}
-          >
-            <span className="flex items-center gap-2">
-              <Settings2 className="h-4 w-4" /> Нэмэлт тохиргоо
-            </span>
-            <ChevronDown className={`h-4 w-4 transition-transform ${advanced ? "rotate-180" : ""}`} />
-          </button>
-          {advanced && (
-            <div className="space-y-4 border-t p-4">
-              <div>
-                <div className="flex items-center justify-between">
-                  <label htmlFor="colab-url" className="text-sm font-medium">
-                    Colab GPU серверийн хаяг (заавал биш)
-                  </label>
-                  {hasUrl && (
-                    <button
-                      type="button"
-                      onClick={checkService}
-                      disabled={svcCheck === "checking"}
-                      className="text-xs font-medium text-primary hover:underline"
-                    >
-                      {svcCheck === "checking"
-                        ? "Шалгаж байна…"
-                        : svcCheck === "ok"
-                          ? "✓ Холболт баталгаажсан"
-                          : "Холболт шалгах"}
-                    </button>
-                  )}
-                </div>
-                <Input
-                  id="colab-url"
-                  className="mt-1.5 h-11"
-                  placeholder="https://xxxx.ngrok-free.dev"
-                  value={url}
-                  disabled={running}
-                  onChange={(e) => setUrl(e.target.value)}
-                  aria-invalid={!!urlErr}
-                />
-                {urlErr ? (
-                  <p className="mt-1 text-xs text-destructive">{urlErr}</p>
-                ) : (
-                  <p className="mt-1.5 text-xs text-muted-foreground">
-                    Сервергүй үед «Төхөөрөмж дээр (YOLO26n)» хөдөлгүүр шууд хөтөч дээр бие даан ажиллана.
-                  </p>
-                )}
+            </>
+          ) : (
+            <div className="rounded-2xl border bg-card p-4 shadow-soft sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-semibold">Тооллогын нэгдсэн дүн</h2>
+                <span className="rounded-full bg-secondary px-3 py-0.5 text-xs font-medium">
+                  {effectiveCountMethod === "gate" ? "Шугамаар бүртгэсэн" : "Талбайгаар бүртгэсэн"}
+                </span>
               </div>
-
-              {streamKind === "camera" && devices.length > 0 && (
+              <p className="mt-1 text-xs text-muted-foreground sm:text-sm">
+                Ажигласан хугацаа: {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")} минут.
+                {animated && " (Жишээ загварчлалын горим)"}
+              </p>
+              <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <label className="text-sm font-medium">Хоёр дахь камер (заавал биш)</label>
-                  <select
-                    className="mt-1.5 h-11 w-full rounded-md border bg-background px-3 text-sm"
-                    value={camB ?? ""}
-                    disabled={running}
-                    onChange={(e) => setCamB(e.target.value || null)}
-                  >
-                    <option value="">— Ашиглахгүй —</option>
-                    {devices.map((d, i) => (
-                      <option key={d.deviceId || i} value={d.deviceId || "default"}>
-                        {d.label || `Камер ${i + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                  {camB && (
-                    <div className="mt-3 flex flex-wrap items-center gap-3">
-                      <Button variant="outline" size="sm" disabled={running} onClick={() => setCalibrating(true)}>
-                        <Crosshair /> {calibration ? "Дахин тохируулах" : "Хоёр камерыг тохируулах"}
-                      </Button>
-                      <span className="text-xs text-muted-foreground">
-                        {calibration ? "Тохируулсан" : "Тохируулаагүй"}
+                  <p className="font-display text-4xl font-semibold tabular-nums sm:text-5xl">{final}</p>
+                  {(groupedSpecies.bogCount > 0 || groupedSpecies.bodCount > 0) && (
+                    <div className="mt-2 flex flex-wrap gap-1.5 text-xs font-semibold">
+                      <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-emerald-700 dark:text-emerald-300">
+                        Бог мал: {groupedSpecies.bogCount}
+                      </span>
+                      <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-amber-700 dark:text-amber-300">
+                        Бод мал: {groupedSpecies.bodCount}
                       </span>
                     </div>
                   )}
                 </div>
-              )}
+                <div className="flex flex-wrap justify-end gap-1.5">
+                  {groupedSpecies.entries.map(([label, n]) => (
+                    <span key={label} className="rounded-full bg-secondary px-2.5 py-1 text-xs font-medium sm:text-sm">
+                      {label}: {n}
+                    </span>
+                  ))}
+                </div>
+              </div>
 
-              {animated && (
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4"
-                    checked={simDual}
-                    disabled={running}
-                    onChange={(e) => setSimDual(e.target.checked)}
+              <div className="mt-4 space-y-3">
+                <div>
+                  <label htmlFor="manual-count" className="block text-sm font-medium">
+                    Тоог гараар баталгаажуулж засах
+                  </label>
+                  <Input
+                    id="manual-count"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={5}
+                    className="mt-1.5 h-10 text-base"
+                    placeholder={String(activeTotal)}
+                    value={manual}
+                    onChange={(e) => setManual(e.target.value)}
+                    aria-invalid={!!manualValidation.error}
                   />
-                  Хоёр камерын тулгалтын жишээ (халхлагдсан малыг хоёр өнцгөөс нэгтгэн тоолно)
-                </label>
-              )}
+                  {manualValidation.error && (
+                    <p className="mt-1 text-xs text-destructive">{manualValidation.error}</p>
+                  )}
+                </div>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="live-notes" className="block text-sm font-medium">
+                      Тэмдэглэл
+                    </label>
+                    <span className="text-[11px] text-muted-foreground">
+                      {notes.length}/{LIMITS.MAX_NOTES_LEN}
+                    </span>
+                  </div>
+                  <Input
+                    id="live-notes"
+                    maxLength={LIMITS.MAX_NOTES_LEN}
+                    className="mt-1.5 h-10 text-sm"
+                    placeholder="Хашааны гарах хаалга, оройн тооллого..."
+                    value={notes}
+                    onChange={(e) => setNotes(sanitizeNotes(e.target.value))}
+                  />
+                </div>
+              </div>
 
-              {dual && sceneEstimate.fused && (
-                <div className="grid grid-cols-3 gap-2 rounded-xl bg-secondary/60 p-3 text-center text-sm">
-                  <div>
-                    <p className="text-lg font-semibold tabular-nums">{sceneEstimate.both}</p>
-                    <p className="text-xs text-muted-foreground">Хоёуланд</p>
-                  </div>
-                  <div>
-                    <p className="text-lg font-semibold tabular-nums">{sceneEstimate.onlyA}</p>
-                    <p className="text-xs text-muted-foreground">Зөвхөн А</p>
-                  </div>
-                  <div>
-                    <p className="text-lg font-semibold tabular-nums">{sceneEstimate.onlyB}</p>
-                    <p className="text-xs text-muted-foreground">Зөвхөн Б</p>
-                  </div>
+              {!animated && (
+                <div className="mt-4">
+                  {savedId ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-500/15 px-3.5 py-3 text-xs font-medium text-emerald-800 dark:text-emerald-200 sm:text-sm">
+                      <span className="flex items-center gap-1.5">
+                        <CheckCircle2 className="h-4 w-4 shrink-0" /> Бүртгэл амжилттай хадгалагдлаа.
+                      </span>
+                      <Link to="/account" className="underline">
+                        Миний бүртгэл →
+                      </Link>
+                    </div>
+                  ) : user ? (
+                    <Button
+                      size="lg"
+                      className="h-11 w-full"
+                      disabled={saving || final <= 0 || !!manualValidation.error}
+                      onClick={handleSaveRecord}
+                    >
+                      {saving ? <Loader2 className="animate-spin" /> : <Save />}
+                      Бүртгэлд хадгалах
+                    </Button>
+                  ) : (
+                    <Link
+                      to="/auth"
+                      className="flex h-11 w-full items-center justify-center rounded-xl border bg-secondary/50 text-sm font-medium hover:bg-secondary"
+                    >
+                      Хадгалахын тулд системд нэвтрэх →
+                    </Link>
+                  )}
                 </div>
               )}
 
-              <p className="text-xs text-muted-foreground">
-                Хурд: {stats.fps.toFixed(1)} кадр/с · Боловсруулалт: {Math.round(stats.latency)} мс · Идэвхтэй дүрсэд:{" "}
-                {effectiveCountMethod === "gate"
-                  ? gateCounter.current.inFrame()
-                  : counter.current.inFrame("primary") + (dual ? counter.current.inFrame("secondary") : 0)}
-              </p>
+              <Button
+                size="lg"
+                variant={animated || savedId ? "default" : "outline"}
+                className="mt-3 h-11 w-full"
+                onClick={() => {
+                  setStatus("idle");
+                  resetAllCounters();
+                }}
+              >
+                <RotateCcw /> Шинэ тооллого эхлүүлэх
+              </Button>
             </div>
           )}
-        </div>
+
+          <div className="rounded-2xl border bg-card shadow-soft">
+            <button
+              type="button"
+              className="flex w-full items-center justify-between p-4 text-sm font-semibold"
+              onClick={() => setAdvanced((a) => !a)}
+            >
+              <span className="flex items-center gap-2">
+                <Settings2 className="h-4 w-4" /> Нэмэлт тохиргоо
+              </span>
+              <ChevronDown className={`h-4 w-4 transition-transform ${advanced ? "rotate-180" : ""}`} />
+            </button>
+            {advanced && (
+              <div className="space-y-4 border-t p-4">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="colab-url" className="text-sm font-medium">
+                      Colab GPU серверийн хаяг (заавал биш)
+                    </label>
+                    {hasUrl && (
+                      <button
+                        type="button"
+                        onClick={checkService}
+                        disabled={svcCheck === "checking"}
+                        className="text-xs font-medium text-primary hover:underline"
+                      >
+                        {svcCheck === "checking"
+                          ? "Шалгаж байна…"
+                          : svcCheck === "ok"
+                            ? "✓ Холболт баталгаажсан"
+                            : "Холболт шалгах"}
+                      </button>
+                    )}
+                  </div>
+                  <Input
+                    id="colab-url"
+                    className="mt-1.5 h-10"
+                    placeholder="https://xxxx.ngrok-free.dev"
+                    value={url}
+                    disabled={running}
+                    onChange={(e) => setUrl(e.target.value)}
+                    aria-invalid={!!urlErr}
+                  />
+                  {urlErr ? (
+                    <p className="mt-1 text-xs text-destructive">{urlErr}</p>
+                  ) : (
+                    <p className="mt-1.5 text-xs text-muted-foreground">
+                      Сервергүй үед «Төхөөрөмж дээр (YOLO11n)» хөдөлгүүр шууд хөтөч дээр бие даан ажиллана.
+                    </p>
+                  )}
+                </div>
+
+                {streamKind === "camera" && devices.length > 0 && (
+                  <div>
+                    <label className="text-sm font-medium">Хоёр дахь камер (заавал биш)</label>
+                    <select
+                      className="mt-1.5 h-10 w-full rounded-md border bg-background px-3 text-sm"
+                      value={camB ?? ""}
+                      disabled={running}
+                      onChange={(e) => setCamB(e.target.value || null)}
+                    >
+                      <option value="">— Ашиглахгүй —</option>
+                      {devices.map((d, i) => (
+                        <option key={d.deviceId || i} value={d.deviceId || "default"}>
+                          {d.label || `Камер ${i + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                    {camB && (
+                      <div className="mt-3 flex flex-wrap items-center gap-3">
+                        <Button variant="outline" size="sm" disabled={running} onClick={() => setCalibrating(true)}>
+                          <Crosshair /> {calibration ? "Дахин тохируулах" : "Хоёр камерыг тохируулах"}
+                        </Button>
+                        <span className="text-xs text-muted-foreground">
+                          {calibration ? "Тохируулсан" : "Тохируулаагүй"}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {animated && (
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4"
+                      checked={simDual}
+                      disabled={running}
+                      onChange={(e) => setSimDual(e.target.checked)}
+                    />
+                    Хоёр камерын тулгалтын жишээ (халхлагдсан малыг хоёр өнцгөөс нэгтгэн тоолно)
+                  </label>
+                )}
+
+                {dual && sceneEstimate.fused && (
+                  <div className="grid grid-cols-3 gap-2 rounded-xl bg-secondary/60 p-3 text-center text-sm">
+                    <div>
+                      <p className="text-lg font-semibold tabular-nums">{sceneEstimate.both}</p>
+                      <p className="text-xs text-muted-foreground">Хоёуланд</p>
+                    </div>
+                    <div>
+                      <p className="text-lg font-semibold tabular-nums">{sceneEstimate.onlyA}</p>
+                      <p className="text-xs text-muted-foreground">Зөвхөн А</p>
+                    </div>
+                    <div>
+                      <p className="text-lg font-semibold tabular-nums">{sceneEstimate.onlyB}</p>
+                      <p className="text-xs text-muted-foreground">Зөвхөн Б</p>
+                    </div>
+                  </div>
+                )}
+
+                <p className="text-xs text-muted-foreground">
+                  Хурд: {stats.fps.toFixed(1)} кадр/с · Боловсруулалт: {Math.round(stats.latency)} мс · Идэвхтэй дүрсэд:{" "}
+                  {effectiveCountMethod === "gate"
+                    ? gateCounter.current.inFrame()
+                    : counter.current.inFrame("primary") + (dual ? counter.current.inFrame("secondary") : 0)}
+                </p>
+              </div>
+            )}
+          </div>
+        </aside>
       </section>
     </main>
   );
