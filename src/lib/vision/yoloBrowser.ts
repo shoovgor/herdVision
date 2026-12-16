@@ -346,9 +346,11 @@ async function runSingleCrop(
   const dx = Math.round(lb.padX);
   const dy = Math.round(lb.padY);
 
-  // Standard YOLO grey padding (114, 114, 114)
+  // Standard YOLO grey padding (114, 114, 114) + high-quality bilinear resampling for 360p/480p clips
   ctx.fillStyle = "rgb(114,114,114)";
   ctx.fillRect(0, 0, inW, inH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(source, sx, sy, sw, sh, dx, dy, drawW, drawH);
 
   const rgba = ctx.getImageData(0, 0, inW, inH).data;
@@ -392,9 +394,11 @@ export function planAdaptiveStreamTiles(
   mode: "auto" | "on" | "off" = "auto",
   emptyProbe = false,
 ): AdaptiveTilePlan {
-  if (mode === "off" || srcW < 420 || srcH < 240) {
+  if (mode === "off" || srcW < 180 || srcH < 180) {
     return { tier: "single", tiles: [], tileConf: 0.2, nmsIou: 0.52 };
   }
+
+  const isPortrait = srcH > srcW * 1.1;
 
   const areas = fullDets
     .map((d) => Math.max(0, d.bbox[2] - d.bbox[0]) * Math.max(0, d.bbox[3] - d.bbox[1]))
@@ -406,19 +410,46 @@ export function planAdaptiveStreamTiles(
   const medArea = areas.length > 0 ? (areas[Math.floor(areas.length / 2)] ?? 0) : 0;
   const medHeight = heights.length > 0 ? (heights[Math.floor(heights.length / 2)] ?? 0) : 0;
 
-  let p10 = 0.28;
-  let p90 = 0.76;
+  let p10 = 0.34;
+  let p90 = 0.72;
   if (fullDets.length > 0) {
     const y1s = fullDets.map((d) => d.bbox[1]).sort((a, b) => a - b);
     const y2s = fullDets.map((d) => d.bbox[3]).sort((a, b) => a - b);
-    p10 = y1s[Math.floor((y1s.length - 1) * 0.1)] ?? 0.28;
-    p90 = y2s[Math.ceil((y2s.length - 1) * 0.9)] ?? 0.76;
+    p10 = y1s[Math.floor((y1s.length - 1) * 0.1)] ?? 0.34;
+    p90 = y2s[Math.ceil((y2s.length - 1) * 0.9)] ?? 0.72;
+  }
+
+  // Portrait 9:16 videos (e.g. 360x640 or 1080x1920): full-frame letterbox into 640x480 wastes >55% width on side padding.
+  // Cropping the horizontal valley/river band + left/right overlapping crops boosts effective resolution by 2.4x-3.9x.
+  if (
+    isPortrait &&
+    (mode === "on" ||
+      (mode === "auto" &&
+        ((fullDets.length >= 1 && (medArea < 0.03 || medHeight < 0.16)) ||
+          (fullDets.length === 0 && emptyProbe))))
+  ) {
+    const spanY = Math.max(0.32, Math.min(0.56, p90 - p10 + 0.18));
+    const centerY = (p10 + p90) * 0.5;
+    const ny0 = Math.max(0, Math.min(1 - spanY, centerY - spanY * 0.5));
+    const ny1 = Math.min(1, ny0 + spanY);
+    const y0 = Math.round(srcH * ny0);
+    const y1 = Math.round(srcH * ny1);
+    return {
+      tier: "band-3x",
+      tiles: [
+        [0, y0, srcW, y1],
+        [0, y0, Math.round(srcW * 0.58), y1],
+        [Math.round(srcW * 0.42), y0, srcW, y1],
+      ],
+      tileConf: 0.17,
+      nmsIou: 0.6,
+    };
   }
 
   const useBand3x =
     mode === "on" ||
     (mode === "auto" &&
-      srcW >= 640 &&
+      srcW >= 320 &&
       ((fullDets.length >= 2 && (medArea < 0.0065 || medHeight < 0.088)) ||
         (fullDets.length === 0 && emptyProbe)));
 
@@ -442,7 +473,7 @@ export function planAdaptiveStreamTiles(
   }
 
   const useMedium2x =
-    mode === "auto" && srcW >= 640 && fullDets.length >= 3 && medArea < 0.018;
+    mode === "auto" && srcW >= 320 && fullDets.length >= 3 && medArea < 0.018;
 
   if (useMedium2x) {
     const spanY = Math.max(0.54, Math.min(0.85, p90 - p10 + 0.28));
@@ -615,7 +646,7 @@ export class BrowserYoloStreamDetector {
         for (const [x0, y0, x1, y1] of plan.tiles) {
           const tw = x1 - x0;
           const th = y1 - y0;
-          if (tw < 96 || th < 96) continue;
+          if (tw < 64 || th < 64) continue;
           const tileRes = await runSingleCrop(rt, el, x0, y0, tw, th, plan.tileConf);
 
           for (const v of tileRes.vetoes) {

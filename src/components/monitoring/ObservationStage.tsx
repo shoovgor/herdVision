@@ -62,12 +62,37 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
   },
   ref,
 ) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [videoAspect, setVideoAspect] = useState<number | null>(null);
+  const [videoDims, setVideoDims] = useState<{ w: number; h: number } | null>(null);
+  const [availBounds, setAvailBounds] = useState({ w: 720, maxH: 560 });
   const [draggingHandle, setDraggingHandle] = useState<"a" | "b" | null>(null);
   const [stageSize, setStageSize] = useState({ w: 720, h: 405 });
+
+  useEffect(() => {
+    const outer = wrapperRef.current;
+    if (!outer) return;
+    const syncOuter = () => {
+      const rect = outer.getBoundingClientRect();
+      const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+      if (rect.width > 0) {
+        setAvailBounds({
+          w: Math.floor(rect.width),
+          maxH: Math.max(280, Math.min(680, Math.floor(vh * 0.68))),
+        });
+      }
+    };
+    syncOuter();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncOuter) : null;
+    ro?.observe(outer);
+    if (typeof window !== "undefined") window.addEventListener("resize", syncOuter);
+    return () => {
+      ro?.disconnect();
+      if (typeof window !== "undefined") window.removeEventListener("resize", syncOuter);
+    };
+  }, []);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -86,19 +111,28 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
 
   useEffect(() => {
     const v = videoRef.current;
-    setVideoAspect(null);
+    setVideoDims(null);
     if (!source || !v) return;
-    const updateAspect = () => {
+    const updateDims = () => {
       if (v.videoWidth > 0 && v.videoHeight > 0) {
-        setVideoAspect(v.videoWidth / v.videoHeight);
+        setVideoDims((prev) =>
+          prev && prev.w === v.videoWidth && prev.h === v.videoHeight
+            ? prev
+            : { w: v.videoWidth, h: v.videoHeight },
+        );
       }
     };
-    v.addEventListener("loadedmetadata", updateAspect);
-    v.addEventListener("resize", updateAspect);
-    source.attach(v).then(updateAspect).catch(() => {});
+    v.addEventListener("loadedmetadata", updateDims);
+    v.addEventListener("loadeddata", updateDims);
+    v.addEventListener("playing", updateDims);
+    v.addEventListener("resize", updateDims);
+    source.attach(v).then(updateDims).catch(() => {});
+    if (v.readyState >= 1) updateDims();
     return () => {
-      v.removeEventListener("loadedmetadata", updateAspect);
-      v.removeEventListener("resize", updateAspect);
+      v.removeEventListener("loadedmetadata", updateDims);
+      v.removeEventListener("loadeddata", updateDims);
+      v.removeEventListener("playing", updateDims);
+      v.removeEventListener("resize", updateDims);
       source.detach();
       v.srcObject = null;
       v.removeAttribute("src");
@@ -177,40 +211,43 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
       })()
     : null;
 
-  const useNaturalAspect = !demoWorld && source && videoAspect && videoAspect > 0.25 && videoAspect < 4;
+  // Compute exact pixel-fitted dimensions so portrait (9:16), square, and landscape (16:9) videos NEVER stretch
+  const fittedStageStyle = (() => {
+    if (demoWorld || !source || !videoDims || availBounds.w <= 0) return undefined;
+    const scale = Math.min(availBounds.w / videoDims.w, availBounds.maxH / videoDims.h);
+    const exactW = Math.max(160, Math.round(videoDims.w * scale));
+    const exactH = Math.max(160, Math.round(videoDims.h * scale));
+    return { width: `${exactW}px`, height: `${exactH}px` };
+  })();
   const uiScale = Math.max(0.76, Math.min(1.28, stageSize.w / 720));
 
   return (
     <div
-      ref={containerRef}
-      className={`relative mx-auto w-full overflow-hidden rounded-xl bg-forest text-stage-foreground shadow-soft sm:rounded-2xl ${
-        useNaturalAspect ? "max-h-[72vh]" : "aspect-video"
-      }`}
-      style={
-        useNaturalAspect
-          ? {
-              aspectRatio: String(videoAspect),
-              maxWidth: `min(100%, calc(72vh * ${videoAspect}))`,
-            }
-          : undefined
-      }
+      ref={wrapperRef}
+      className="flex w-full items-center justify-center rounded-xl bg-forest/95 shadow-soft sm:rounded-2xl"
     >
-      {demoWorld ? (
-        <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
-      ) : source ? (
-        <video
-          ref={videoRef}
-          autoPlay
-          muted
-          playsInline
-          className={`absolute inset-0 h-full w-full ${useNaturalAspect ? "object-fill" : "object-cover"}`}
-        />
-      ) : (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 opacity-60">
-          <CameraOff className="h-8 w-8" />
-          <span className="text-sm">Камер асаагаагүй байна</span>
-        </div>
-      )}
+      <div
+        ref={containerRef}
+        className={`relative mx-auto overflow-hidden rounded-xl bg-forest text-stage-foreground sm:rounded-2xl ${
+          fittedStageStyle ? "" : "aspect-video w-full"
+        }`}
+        style={fittedStageStyle}
+      >
+        {demoWorld ? (
+          <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
+        ) : source ? (
+          <video
+            ref={videoRef}
+            muted
+            playsInline
+            className={`absolute inset-0 h-full w-full ${fittedStageStyle ? "object-contain" : "object-cover"}`}
+          />
+        ) : (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 opacity-60">
+            <CameraOff className="h-8 w-8" />
+            <span className="text-sm">Камер асаагаагүй байна</span>
+          </div>
+        )}
 
       {/* Masks + Virtual Gate Line SVG */}
       <svg className="pointer-events-none absolute inset-0 h-full w-full" viewBox="0 0 1 1" preserveAspectRatio="none">
@@ -432,16 +469,17 @@ export const ObservationStage = forwardRef<ObservationStageHandle, Props>(functi
         </div>
       )}
 
-      {onFlipCamera && (
-        <button
-          type="button"
-          onClick={onFlipCamera}
-          aria-label="Камер солих"
-          className="absolute bottom-3 right-3 z-20 flex h-11 w-11 items-center justify-center rounded-full bg-stage/75 transition-colors hover:bg-stage"
-        >
-          <SwitchCamera className="h-5 w-5" />
-        </button>
-      )}
+        {onFlipCamera && (
+          <button
+            type="button"
+            onClick={onFlipCamera}
+            aria-label="Камер солих"
+            className="absolute bottom-3 right-3 z-20 flex h-11 w-11 items-center justify-center rounded-full bg-stage/75 transition-colors hover:bg-stage"
+          >
+            <SwitchCamera className="h-5 w-5" />
+          </button>
+        )}
+      </div>
     </div>
   );
 });

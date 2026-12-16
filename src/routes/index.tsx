@@ -178,6 +178,7 @@ function LiveCounting() {
   const gateCounter = useRef(new GateCounter());
   const gateRef = useRef<GateLine>(gate);
   gateRef.current = gate;
+  const manualDirLocked = useRef(false);
 
   const browserDetector = useRef(new BrowserYoloStreamDetector());
   const [world] = useState(() => new SimulatedWorld());
@@ -196,7 +197,7 @@ function LiveCounting() {
 
   const source = useMemo<VideoSource | null>(() => {
     if (streamKind === "camera" && cameraOn) return new CameraSource(facing);
-    if (streamKind === "upload" && file) return new VideoFileSource(file, false);
+    if (streamKind === "upload" && file) return new VideoFileSource(file, false, false);
     return null;
   }, [streamKind, cameraOn, facing, file]);
 
@@ -291,11 +292,23 @@ function LiveCounting() {
     if (!running || streamKind !== "upload") return;
     const v = stageRef.current?.video();
     if (!v) return;
+    if (v.paused && !v.ended) {
+      if (v.currentTime <= 0.08) v.currentTime = 0;
+      void v.play().catch(() => {});
+    }
+    const onLoaded = () => {
+      if (v.currentTime <= 0.08) v.currentTime = 0;
+      void v.play().catch(() => {});
+    };
     const onEnded = () => {
       void finish();
     };
+    v.addEventListener("loadedmetadata", onLoaded);
     v.addEventListener("ended", onEnded);
-    return () => v.removeEventListener("ended", onEnded);
+    return () => {
+      v.removeEventListener("loadedmetadata", onLoaded);
+      v.removeEventListener("ended", onEnded);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [running, streamKind, source]);
 
@@ -377,6 +390,18 @@ function LiveCounting() {
           for (const res of results) {
             counter.current.ingest(res);
             gateCounter.current.ingest(res, gateRef.current);
+          }
+          if (effectiveCountMethod === "gate" && gateDirMode === "forward" && !manualDirLocked.current) {
+            const probe = gateCounter.current.estimate("forward");
+            if (probe.forward === 0 && probe.reverse >= 1) {
+              const flipped = flipGateLine(gateRef.current);
+              gateRef.current = flipped;
+              setGate(flipped);
+              gateCounter.current.flipRecordedDirections();
+              manualDirLocked.current = true;
+            } else if (probe.forward >= 1) {
+              manualDirLocked.current = true;
+            }
           }
           setDets((p) => ({ ...p, ...Object.fromEntries(results.map((r) => [r.camera, r.detections])) }));
           frames++;
@@ -468,6 +493,7 @@ function LiveCounting() {
     gateCounter.current.reset();
     browserDetector.current.reset();
     world.reset();
+    manualDirLocked.current = false;
     setManual("");
     setSavedId(null);
     setSnapshotBlob(null);
@@ -519,13 +545,14 @@ function LiveCounting() {
 
     const v = stageRef.current?.video();
     if (streamKind === "upload" && v) {
-      if (v.ended || status === "completed") v.currentTime = 0;
+      if (v.ended || status === "completed" || status === "idle") v.currentTime = 0;
       await v.play().catch(() => {});
     }
     setStatus("processing");
   };
 
   const flipGateDirection = () => {
+    manualDirLocked.current = true;
     setGate((g) => flipGateLine(g));
     gateCounter.current.flipRecordedDirections();
     setTick((t) => t + 1);
@@ -663,13 +690,20 @@ function LiveCounting() {
                 setError(vErr);
                 return;
               }
-              setStatus("idle");
               setCameraOn(false);
               setError(null);
               resetAllCounters();
               setFile(f);
               setStreamKind("upload");
               void navigate({ to: "/", search: { view: "stream", mode: "upload" }, replace: true });
+              if (engine === "browser" || hasUrl) {
+                if (engine === "server" && hasUrl) {
+                  void new HttpInferenceClient(url.trim()).resetSession();
+                }
+                setStatus("processing");
+              } else {
+                setStatus("idle");
+              }
             }}
           />
         </label>

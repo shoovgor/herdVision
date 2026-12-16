@@ -30,6 +30,15 @@ describe("Multi-scale adaptive stream tiling & merging", () => {
     const [, y0, , y1] = bandPlan.tiles[0]!;
     expect(y0 / 1080).toBeGreaterThan(0.35);
     expect(y1 / 1080).toBeLessThan(0.82);
+
+    // Portrait 9:16 360x640 video (like mori.mp4): runs horizontal band + left/right crops instead of skipping <420px
+    const portraitRow: Detection[] = [
+      { bbox: [0.22, 0.52, 0.36, 0.62], species: "horse", confidence: 0.48, trackId: null },
+      { bbox: [0.58, 0.5, 0.72, 0.6], species: "horse", confidence: 0.54, trackId: null },
+    ];
+    const portraitPlan = planAdaptiveStreamTiles(portraitRow, 360, 640, "auto");
+    expect(portraitPlan.tier).toBe("band-3x");
+    expect(portraitPlan.tiles).toHaveLength(3);
   });
 
   it("splits merged 2-horse coarse boxes and upgrades blurry full-frame cattle to zoomed horses", () => {

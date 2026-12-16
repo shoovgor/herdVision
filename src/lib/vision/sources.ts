@@ -45,6 +45,7 @@ export class VideoFileSource implements VideoSource {
   constructor(
     file: File,
     private loop = false,
+    private autoPlay = true,
   ) {
     this.url = URL.createObjectURL(file);
   }
@@ -54,7 +55,19 @@ export class VideoFileSource implements VideoSource {
     video.src = this.url;
     video.loop = this.loop;
     video.muted = true;
-    await video.play().catch(() => {});
+    video.preload = "auto";
+    if (this.autoPlay) {
+      await video.play().catch(() => {});
+    } else {
+      video.pause();
+      const showFirstFrame = () => {
+        if (video.paused && video.currentTime === 0 && video.duration > 0.1) {
+          video.currentTime = 0.05;
+        }
+      };
+      if (video.readyState >= 1) showFirstFrame();
+      else video.addEventListener("loadedmetadata", showFirstFrame, { once: true });
+    }
   }
 
   detach() {
@@ -62,12 +75,18 @@ export class VideoFileSource implements VideoSource {
   }
 }
 
-/** Draw the current video frame to a JPEG blob for the inference service. */
+/** Draw the current video frame to a JPEG blob for the inference service (preserving portrait & landscape aspect). */
 export function captureFrame(video: HTMLVideoElement | null): Promise<Blob | null> {
-  if (!video || !video.videoWidth) return Promise.resolve(null);
+  if (!video || !video.videoWidth || !video.videoHeight) return Promise.resolve(null);
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const scale = Math.min(1.5, VISION.CAPTURE_WIDTH / Math.max(vw, vh));
   const c = document.createElement("canvas");
-  c.width = VISION.CAPTURE_WIDTH;
-  c.height = Math.round((video.videoHeight / video.videoWidth) * VISION.CAPTURE_WIDTH);
-  c.getContext("2d")!.drawImage(video, 0, 0, c.width, c.height);
+  c.width = Math.max(1, Math.round(vw * scale));
+  c.height = Math.max(1, Math.round(vh * scale));
+  const ctx = c.getContext("2d")!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(video, 0, 0, c.width, c.height);
   return new Promise((r) => c.toBlob(r, "image/jpeg", VISION.JPEG_QUALITY));
 }
