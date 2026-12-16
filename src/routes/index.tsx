@@ -938,7 +938,7 @@ function LiveCounting() {
           )}
           {streamKind === "camera" && cameraOn && (
             <p className="text-center text-xs text-muted-foreground">
-              Шар шугамын хоёр үзүүрийг чирж хаалга эсвэл малын замд байрлуулна уу. Сумны дагуу өнгөрсөн мал бүр нэг удаа бүртгэгдэнэ.
+              Шар шугамын хоёр үзүүрийг зөөж тааруулна уу. Шугам давсан мал бүр нэг удаа тоологдоно.
             </p>
           )}
 
@@ -1352,7 +1352,7 @@ function HomeTwoChoices({ onOpenStream }: { onOpenStream: (initial: StreamInputK
           Малын тоо толгойн ухаалаг бүртгэлийн систем
         </h1>
         <p className="mx-auto mt-2.5 max-w-xl text-sm text-muted-foreground md:text-base">
-          Тооллого хийх горимоо сонгоно уу. Бодит цагийн камер, бичлэг эсвэл өндөр нягтралтай гэрэл зургаас мал сүргийг давхардалгүй тоолж бүртгэнэ.
+          Тоолох хэлбэрээ сонгоно уу. Камер, бичлэг болон гэрэл зургаас малын тоог хялбар гаргаж бүртгэнэ.
         </p>
       </header>
 
@@ -1368,7 +1368,7 @@ function HomeTwoChoices({ onOpenStream }: { onOpenStream: (initial: StreamInputK
             </span>
             <h2 className="mt-4 text-xl font-semibold">Камер болон бичлэгээр тоолох</h2>
             <p className="mt-2 text-sm text-muted-foreground leading-relaxed">
-              Утасны камераар шууд ажиглах, утсан дээрх бичлэг оруулах эсвэл жишээ сүргийн хөдөлгөөн дээр тоолох шугамаар давхардалгүй тоолно.
+              Утасны камераар шууд тоолох эсвэл бэлэн бичлэг оруулж малын тоог автоматаар гаргана.
             </p>
           </div>
 
@@ -1396,7 +1396,7 @@ function HomeTwoChoices({ onOpenStream }: { onOpenStream: (initial: StreamInputK
               Гэрэл зургаар тоолох
             </h2>
             <p className="mt-2 text-sm text-muted-foreground leading-relaxed">
-              Бэлчээр болон алсын уулын энгэрт тархсан өтгөн сүргийн гэрэл зургийг олон давхаргат томруулалтаар нарийвчлан тоолж, мал тус бүрийг зүсээр бүртгэнэ.
+              Мал сүргийн зургийг оруулж бог, бодоор нь ялган тоолох ба мал тус бүрийг зүсээр нь бүртгэнэ.
             </p>
           </div>
 
