@@ -654,7 +654,7 @@ function LiveCounting() {
       </header>
 
       {/* Unified Camera + Video + Example Herd Source Tabs */}
-      <div className="mb-3 grid grid-cols-3 gap-2">
+      <div data-tour="stream-sources" className="mb-3 grid grid-cols-3 gap-2">
         <button
           type="button"
           onClick={() => switchStreamKind("camera")}
@@ -772,7 +772,7 @@ function LiveCounting() {
 
       <section className={`grid gap-5 ${dual ? "" : "lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start"}`}>
         <div className="min-w-0 space-y-3.5">
-          <div className={`grid gap-4 ${dual ? "md:grid-cols-2" : ""}`}>
+          <div data-tour="stream-stage" className={`grid gap-4 ${dual ? "md:grid-cols-2" : ""}`}>
             <ObservationStage
               ref={stageRef}
               title={
@@ -821,7 +821,7 @@ function LiveCounting() {
 
           {/* Gate-Line & Responsive Scale Toolbar */}
           {!dual && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border bg-card px-3 py-2.5 shadow-soft sm:px-3.5">
+            <div data-tour="stream-toolbar" className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border bg-card px-3 py-2.5 shadow-soft sm:px-3.5">
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
@@ -1016,7 +1016,7 @@ function LiveCounting() {
         </div>
 
         {/* Right / Secondary Column: Live Count Display, Session Controls & Advanced Settings */}
-        <aside className={`min-w-0 space-y-4 ${dual ? "" : "lg:sticky lg:top-16"}`}>
+        <aside data-tour="stream-controls" className={`min-w-0 space-y-4 ${dual ? "" : "lg:sticky lg:top-16"}`}>
           {status !== "completed" ? (
             <>
               <div className="rounded-2xl bg-forest p-4 text-stage-foreground shadow-soft sm:p-5">
@@ -1358,7 +1358,10 @@ function HomeTwoChoices({ onOpenStream }: { onOpenStream: (initial: StreamInputK
 
       <div className="grid gap-5 sm:grid-cols-2">
         {/* Option 1: Unified Camera + Video */}
-        <div className="flex flex-col justify-between rounded-2xl border bg-card p-6 shadow-soft transition-colors hover:border-primary/60">
+        <div
+          data-tour="home-stream-card"
+          className="flex flex-col justify-between rounded-2xl border bg-card p-6 shadow-soft transition-colors hover:border-primary/60"
+        >
           <div>
             <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
               <Camera className="h-6 w-6" />
@@ -1370,10 +1373,10 @@ function HomeTwoChoices({ onOpenStream }: { onOpenStream: (initial: StreamInputK
           </div>
 
           <div className="mt-6 flex flex-wrap gap-2">
-            <Button className="flex-1" onClick={() => onOpenStream("camera")}>
+            <Button data-tour="home-stream-open" className="flex-1" onClick={() => onOpenStream("camera")}>
               <Smartphone className="h-4 w-4" /> Камер / Бичлэг нээх
             </Button>
-            <Button variant="outline" onClick={() => onOpenStream("example")}>
+            <Button data-tour="home-stream-example" variant="outline" onClick={() => onOpenStream("example")}>
               <Clapperboard className="h-4 w-4" /> Жишээ үзэх
             </Button>
           </div>
@@ -1382,6 +1385,7 @@ function HomeTwoChoices({ onOpenStream }: { onOpenStream: (initial: StreamInputK
         {/* Option 2: Count by Picture */}
         <Link
           to="/photo"
+          data-tour="home-photo-card"
           className="group flex flex-col justify-between rounded-2xl border bg-card p-6 shadow-soft transition-colors hover:border-primary/60"
         >
           <div>

@@ -13,6 +13,7 @@ import type { ReactNode } from "react";
 import { Camera, Home, ImagePlus, LogIn } from "lucide-react";
 
 import appCss from "../styles.css?url";
+import { OnboardingTour, TourTriggerButton } from "@/components/OnboardingTour";
 import { HerderProvider, useHerder } from "@/hooks/useHerder";
 import { resolveUserAvatar } from "@/lib/records";
 
@@ -49,54 +50,59 @@ function AccountBar() {
 
         {/* Primary Navigation Menu */}
         <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
-          <Link
-            to="/"
-            search={{}}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors sm:px-2.5 ${
-              isDashboard
-                ? "bg-primary/10 text-primary"
-                : "text-muted-foreground hover:bg-secondary hover:text-foreground"
-            }`}
-          >
-            <Home className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden md:inline">Хянах самбар</span>
-            <span className="md:hidden">Самбар</span>
-          </Link>
+          <div data-tour="nav-menu" className="flex items-center gap-1 sm:gap-1.5">
+            <Link
+              to="/"
+              search={{}}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors sm:px-2.5 ${
+                isDashboard
+                  ? "bg-primary/10 text-primary"
+                  : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+              }`}
+            >
+              <Home className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden md:inline">Хянах самбар</span>
+              <span className="md:hidden">Самбар</span>
+            </Link>
 
-          <Link
-            to="/"
-            search={{ view: "stream" }}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors sm:px-2.5 ${
-              isStreamView
-                ? "bg-primary/10 text-primary"
-                : "text-muted-foreground hover:bg-secondary hover:text-foreground"
-            }`}
-          >
-            <Camera className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden sm:inline">Камер / Бичлэг</span>
-            <span className="sm:hidden">Шууд</span>
-          </Link>
+            <Link
+              to="/"
+              search={{ view: "stream" }}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors sm:px-2.5 ${
+                isStreamView
+                  ? "bg-primary/10 text-primary"
+                  : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+              }`}
+            >
+              <Camera className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">Камер / Бичлэг</span>
+              <span className="sm:hidden">Шууд</span>
+            </Link>
 
-          <Link
-            to="/photo"
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors sm:px-2.5 ${
-              pathname.startsWith("/photo")
-                ? "bg-primary/10 text-primary"
-                : "text-muted-foreground hover:bg-secondary hover:text-foreground"
-            }`}
-          >
-            <ImagePlus className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden sm:inline">Гэрэл зургаар</span>
-            <span className="sm:hidden">Зураг</span>
-          </Link>
+            <Link
+              to="/photo"
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors sm:px-2.5 ${
+                pathname.startsWith("/photo")
+                  ? "bg-primary/10 text-primary"
+                  : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+              }`}
+            >
+              <ImagePlus className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">Гэрэл зургаар</span>
+              <span className="sm:hidden">Зураг</span>
+            </Link>
+          </div>
+
+          <TourTriggerButton />
 
           <span className="mx-0.5 h-4 w-px shrink-0 bg-border sm:mx-1" />
 
           {loading ? (
-            <span className="px-2 text-xs text-muted-foreground">…</span>
+            <span data-tour="nav-user" className="px-2 text-xs text-muted-foreground">…</span>
           ) : user ? (
             <Link
               to="/account"
+              data-tour="nav-user"
               className={`inline-flex items-center gap-2 rounded-full border py-1 pl-1 pr-1.5 text-xs font-semibold transition-colors sm:pr-3 ${
                 pathname.startsWith("/account")
                   ? "border-primary bg-primary/10 text-primary"
@@ -114,6 +120,7 @@ function AccountBar() {
           ) : (
             <Link
               to="/auth"
+              data-tour="nav-user"
               className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 sm:px-3"
             >
               <LogIn className="h-3.5 w-3.5" />
@@ -230,6 +237,7 @@ function RootComponent() {
       <HerderProvider>
         <AccountBar />
         <Outlet />
+        <OnboardingTour />
       </HerderProvider>
     </QueryClientProvider>
   );

@@ -651,6 +651,7 @@ function PhotoCounting() {
           />
 
           <div
+            data-tour="photo-dropzone"
             className={`relative flex min-h-80 items-center justify-center overflow-hidden rounded-lg border-2 border-dashed ${
               dragging ? "border-primary bg-primary/5" : "border-border bg-muted"
             }`}
@@ -1192,7 +1193,7 @@ function PhotoCounting() {
           </p>
         </section>
 
-        <aside className="min-w-0 border-t pt-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+        <aside data-tour="photo-summary" className="min-w-0 border-t pt-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
           {file ? (
             <>
               <h2 className="mb-4 text-lg font-semibold">Малын тоо бүртгэх</h2>
