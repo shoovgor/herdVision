@@ -133,10 +133,44 @@ def load_coco_photo_detector():
             continue
     return None
 
+def _ensure_st6_compat():
+    """Bridge sentence-transformers 5.7 -> 6.1 module paths when Colab has 5.7 pre-installed."""
+    import importlib, sys, types
+    try:
+        importlib.import_module("sentence_transformers.base.modules.normalize")
+        return
+    except ModuleNotFoundError:
+        pass
+    try:
+        import sentence_transformers.models as st_models
+        base_pkg = sys.modules.get("sentence_transformers.base") or importlib.import_module(
+            "sentence_transformers.base"
+        )
+        modules_pkg = sys.modules.get("sentence_transformers.base.modules")
+        if modules_pkg is None:
+            try:
+                modules_pkg = importlib.import_module("sentence_transformers.base.modules")
+            except ModuleNotFoundError:
+                modules_pkg = types.ModuleType("sentence_transformers.base.modules")
+                modules_pkg.__path__ = []
+                sys.modules["sentence_transformers.base.modules"] = modules_pkg
+                setattr(base_pkg, "modules", modules_pkg)
+        for sub_name, cls_name in (("normalize", "Normalize"), ("pooling", "Pooling"), ("dense", "Dense")):
+            full_name = f"sentence_transformers.base.modules.{sub_name}"
+            if full_name not in sys.modules and hasattr(st_models, cls_name):
+                mod = types.ModuleType(full_name)
+                setattr(mod, cls_name, getattr(st_models, cls_name))
+                sys.modules[full_name] = mod
+                setattr(modules_pkg, sub_name, mod)
+    except Exception:
+        pass
+
+
 def load_embedding_gemma():
     if not USE_EMBEDDINGGEMMA:
         return None, None, None, None, None
     try:
+        _ensure_st6_compat()
         from sentence_transformers import SentenceTransformer
         print(f"Loading {EMBED_MODEL_NAME}...")
         token = os.getenv("HF_TOKEN") or None
