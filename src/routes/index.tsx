@@ -724,9 +724,12 @@ function LiveCounting() {
 
       {/* AI Engine Switcher for Real Camera & Uploaded Videos */}
       {!animated && (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-3 py-2 shadow-xs">
+        <div
+          data-tour="stream-engine"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-3 py-2 shadow-xs"
+        >
           <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            <Cpu className="h-3.5 w-3.5 text-primary" /> Боловсруулах хөдөлгүүр:
+            <Cpu className="h-3.5 w-3.5 text-primary" /> Тооцоолох горим:
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -744,7 +747,7 @@ function LiveCounting() {
               ) : (
                 <Cpu className="h-3.5 w-3.5" />
               )}
-              Төхөөрөмж дээр (YOLO11n)
+              Төхөөрөмж дээр
             </button>
             <button
               type="button"
@@ -764,7 +767,7 @@ function LiveCounting() {
               ) : (
                 <WifiOff className="h-3.5 w-3.5 opacity-70" />
               )}
-              Colab GPU сервер
+              Гаднын сервер
             </button>
           </div>
         </div>
@@ -900,7 +903,7 @@ function LiveCounting() {
                     }`}
                   >
                     <ZoomIn className="h-3.5 w-3.5" />
-                    {wideScene === "on" ? "Алсын сүрэг: 3×" : "Масштаб: Автомат"}
+                    {wideScene === "on" ? "Алсын сүрэг: 3×" : "Томруулалт: Автомат"}
                   </button>
                 )}
                 <button
@@ -1213,7 +1216,7 @@ function LiveCounting() {
             </div>
           )}
 
-          <div className="rounded-2xl border bg-card shadow-soft">
+          <div data-tour="stream-advanced" className="rounded-2xl border bg-card shadow-soft">
             <button
               type="button"
               className="flex w-full items-center justify-between p-4 text-sm font-semibold"

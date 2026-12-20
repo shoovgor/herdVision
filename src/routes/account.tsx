@@ -6,7 +6,6 @@ import {
   Check,
   CheckCircle2,
   Fingerprint,
-  Home,
   ImagePlus,
   LoaderCircle,
   LogOut,
@@ -157,11 +156,11 @@ function AccountPage() {
     e.target.value = "";
     if (!file) return;
     if (!file.type.startsWith("image/")) {
-      setMsg({ ok: false, text: "Зөвхөн зургийн файл (JPG, PNG, WebP) сонгоно уу." });
+      setMsg({ ok: false, text: "Зөвхөн зураг (JPG, PNG, WebP) сонгоно уу." });
       return;
     }
     if (file.size > LIMITS.MAX_AVATAR_BYTES) {
-      setMsg({ ok: false, text: "Профайл зургийн хэмжээ 5 МБ-аас хэтрэхгүй байх шаардлагатай." });
+      setMsg({ ok: false, text: "Зургийн хэмжээ 5 МБ-аас ихгүй байх ёстой." });
       return;
     }
     setUploadingAvatar(true);
@@ -212,7 +211,7 @@ function AccountPage() {
   };
 
   const remove = async (r: PastureRecord) => {
-    if (!confirm("Энэхүү тооллогын бүртгэлийг устгахдаа итгэлтэй байна уу?")) return;
+    if (!confirm("Энэ тооллогыг устгах уу?")) return;
     try {
       await deleteRecord(r.id);
       setRecords((rs) => rs?.filter((x) => x.id !== r.id) ?? null);
@@ -239,7 +238,7 @@ function AccountPage() {
   };
 
   const removeAnimal = async (animal: RegisteredAnimal) => {
-    if (!confirm(`«${animal.name}» бүртгэлийг жагсаалтаас хасахдаа итгэлтэй байна уу?`)) return;
+    if (!confirm(`«${animal.name}»-г бүртгэлээс хасах уу?`)) return;
     try {
       await deleteRegisteredAnimal(user.id, animal.id);
       setAnimals((prev) => prev?.filter((a) => a.id !== animal.id) ?? null);
@@ -250,7 +249,7 @@ function AccountPage() {
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-6 md:px-8 md:py-10">
-      <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
+      <header data-tour="account-header" className="mb-8 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
           <img
             src={form.avatarUrl || resolveUserAvatar(user.id, profile?.avatarUrl)}
@@ -263,49 +262,44 @@ function AccountPage() {
               {form.name.trim() || "Хэрэглэгчийн бүртгэл"}
             </h1>
             <p className="mt-0.5 text-sm text-muted-foreground">
-              {user.email || "Туршилтын зочин бүртгэл"}
+              {user.email || "Зочин хэрэглэгч"}
             </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" asChild>
-            <Link to="/">
-              <Home className="h-4 w-4" /> Үндсэн цэс
-            </Link>
-          </Button>
           <Button variant="outline" onClick={() => signOut()}>
-            <LogOut className="h-4 w-4" /> Системээс гарах
+            <LogOut className="h-4 w-4" /> Гарах
           </Button>
         </div>
       </header>
 
       {/* Missing Livestock Summary Banner */}
       {(latestCountDrop || unseenSinceLatestIds.size > 0) && (
-        <div className="mb-8 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2">
+        <div data-tour="account-alerts" className="mb-8 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 text-sm font-bold text-amber-950 dark:text-amber-100">
               <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-              Сүргийн тоо толгой, ирцийн сэрэмжлүүлэг
+              Дутуу малын мэдээлэл
             </h2>
             <Button size="sm" variant="outline" asChild className="h-8 text-xs">
-              <Link to="/photo">Гэрэл зургаар тулгах →</Link>
+              <Link to="/photo">Зургаар дахин тоолох →</Link>
             </Button>
           </div>
           {latestCountDrop && (
             <p className="text-xs font-medium text-amber-900 dark:text-amber-200">
-              • Сүүлийн бүртгэлээр өмнөх тооллогоос ({latestCountDrop.previousTotal} → {latestCountDrop.currentTotal}){" "}
-              {latestCountDrop.drops.map((d) => `${d.label} −${d.missing}`).join(", ")} дутуу бүртгэгдсэн байна.
+              • Сүүлийн тооллогоор өмнөхөөс ({latestCountDrop.previousTotal} → {latestCountDrop.currentTotal}){" "}
+              {latestCountDrop.drops.map((d) => `${d.label} −${d.missing}`).join(", ")} дутуу байна.
             </p>
           )}
           {unseenSinceLatestIds.size > 0 && (
             <p className="text-xs font-medium text-amber-900 dark:text-amber-200">
-              • Хувийн бүртгэлтэй <strong>{unseenSinceLatestIds.size}</strong> толгой мал сүүлийн тооллогод бүртгэгдээгүй байна.{" "}
+              • Бүртгэлтэй <strong>{unseenSinceLatestIds.size}</strong> мал сүүлийн тооллогод харагдаагүй байна.{" "}
               <button
                 type="button"
                 onClick={() => setAnimalFilter("missing")}
                 className="font-semibold underline"
               >
-                Харагдаагүй малыг шүүх
+                Харагдаагүй малыг харах
               </button>
             </p>
           )}
@@ -313,12 +307,17 @@ function AccountPage() {
       )}
 
       <div className="grid gap-10 lg:grid-cols-[320px_1fr]">
-        <form onSubmit={submit} noValidate className="grid content-start gap-4 rounded-2xl border bg-card p-5 shadow-soft">
-          <h2 className="text-base font-semibold">Хувийн мэдээлэл ба зураг</h2>
+        <form
+          data-tour="account-profile-form"
+          onSubmit={submit}
+          noValidate
+          className="grid content-start gap-4 rounded-2xl border bg-card p-5 shadow-soft"
+        >
+          <h2 className="text-base font-semibold">Хувийн мэдээлэл</h2>
 
           {/* Avatar Picker */}
           <div className="space-y-2.5">
-            <Label>Профайл зураг сонгох</Label>
+            <Label>Хэрэглэгчийн зураг</Label>
             <div className="flex items-center gap-2.5">
               {PRESET_AVATARS.map((av) => {
                 const selected = form.avatarUrl === av.url;
@@ -435,17 +434,17 @@ function AccountPage() {
 
         <div className="min-w-0 space-y-10">
           {/* Individual Registered Livestock Section */}
-          <section>
+          <section data-tour="account-roster">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Fingerprint className="h-5 w-5 text-primary" />
                 <h2 className="text-lg font-semibold">
-                  Малын хувийн зүсний бүртгэл {animals ? `(${animals.length})` : ""}
+                  Зүсээр бүртгэсэн мал {animals ? `(${animals.length})` : ""}
                 </h2>
               </div>
               <Button size="sm" variant="outline" asChild>
                 <Link to="/photo">
-                  <ImagePlus /> Гэрэл зургаас мал бүртгэх
+                  <ImagePlus /> Зургаас мал бүртгэх
                 </Link>
               </Button>
             </div>
@@ -454,7 +453,7 @@ function AccountPage() {
               <LoaderCircle className="h-5 w-5 text-primary motion-safe:animate-spin" />
             ) : animals.length === 0 ? (
               <div className="rounded-xl border border-dashed bg-card/60 p-5 text-sm text-muted-foreground">
-                Одоогоор малын хувийн бүртгэл үүсээгүй байна. «Гэрэл зургаар тоолох» эсвэл «Шууд / Бичлэгээр тоолох» хэсгээс илэрсэн мал тус бүрийг нэг бүрчлэн бүртгэснээр дараагийн тооллогод дутсан малыг систем автоматаар мэдэгдэнэ.
+                Одоогоор бүртгэсэн мал алга байна. Зураг эсвэл бичлэгээр тоолсны дараа илэрсэн малаа хадгалбал дараагийн тооллогод дутсан малыг систем танд мэдэгдэнэ.
               </div>
             ) : (
               <>
@@ -480,7 +479,7 @@ function AccountPage() {
                           : "bg-amber-500/15 text-amber-800 dark:text-amber-300"
                       }`}
                     >
-                      <AlertTriangle className="h-3 w-3" /> Сүүлд бүртгэгдээгүй ({unseenSinceLatestIds.size})
+                      <AlertTriangle className="h-3 w-3" /> Сүүлд харагдаагүй ({unseenSinceLatestIds.size})
                     </button>
                   )}
                   {SPECIES_LIST.map((sp) => {
@@ -577,7 +576,7 @@ function AccountPage() {
                             {a.coatLabel && <span>· {a.coatLabel}</span>}
                             {a.embedding && (
                               <span className="inline-flex items-center gap-0.5 rounded bg-primary/10 px-1.5 py-0 text-[10px] font-semibold text-primary">
-                                <Sparkles className="h-2.5 w-2.5" /> Gemma Re-ID
+                                <Sparkles className="h-2.5 w-2.5" /> Зүс танигдсан
                               </span>
                             )}
                           </div>
@@ -592,11 +591,11 @@ function AccountPage() {
                             >
                               {isMissing ? (
                                 <>
-                                  <AlertTriangle className="h-3 w-3" /> Сүүлд бүртгэгдээгүй
+                                  <AlertTriangle className="h-3 w-3" /> Сүүлд харагдаагүй
                                 </>
                               ) : (
                                 <>
-                                  <CheckCircle2 className="h-3 w-3" /> Ирц баталгаажсан ({a.seenCount})
+                                  <CheckCircle2 className="h-3 w-3" /> {a.seenCount} удаа харагдсан
                                 </>
                               )}
                             </span>
@@ -614,9 +613,9 @@ function AccountPage() {
           </section>
 
           {/* Saved Pasture Count Sessions */}
-          <section>
+          <section data-tour="account-history">
             <div className="mb-4 flex items-center justify-between gap-3">
-              <h2 className="text-lg font-semibold">Тооллогын нэгдсэн түүх</h2>
+              <h2 className="text-lg font-semibold">Тооллогын түүх</h2>
               <Button size="sm" asChild>
                 <Link to="/photo">
                   <ImagePlus /> Шинэ тооллого
@@ -632,7 +631,7 @@ function AccountPage() {
               <LoaderCircle className="h-5 w-5 text-primary motion-safe:animate-spin" />
             ) : records.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                Хадгалсан тооллогын түүх одоогоор алга байна.
+                Одоогоор хадгалсан тооллого алга байна.
               </p>
             ) : (
               <ul className="grid gap-4 sm:grid-cols-2">
@@ -671,7 +670,7 @@ function AccountPage() {
                         </Button>
                       </div>
                       <p className="mt-2 text-sm">
-                        {r.animals.map((a) => `${a.species}: ${a.count}`).join(" · ") || "Мал бүртгэгдээгүй"}
+                        {r.animals.map((a) => `${a.species}: ${a.count}`).join(" · ") || "Мал тоологдоогүй"}
                       </p>
                       {r.notes && <p className="mt-1 text-xs text-muted-foreground">{r.notes}</p>}
                     </div>

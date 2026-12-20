@@ -316,14 +316,14 @@ export function HerdReIdPanel({
           </span>
           <div>
             <h3 className="text-sm font-semibold">
-              Мал тус бүрийн бүртгэл ба зүсээр тулгалт
+              Зүсээр бүртгэх ба тулгах
             </h3>
             <p className="text-xs text-muted-foreground">
               {!userId
-                ? "Нэвтэрч ороод мал тус бүрийг профайлдаа хадгалж, дутуу малыг хянаарай"
+                ? "Нэвтэрч орсноор мал тус бүрийг хадгалж, дутуу малыг хянах боломжтой"
                 : roster.length > 0
                   ? `Танигдсан: ${reid.matched.length} · Харагдаагүй: ${reid.missing.length} · Шинэ илэрсэн: ${unregisteredCandidates.length}`
-                  : `Илэрсэн ${candidates.length} малыг нэг бүрчлэн эсвэл бөөнөөр профайлд хадгалах боломжтой`}
+                  : `Илэрсэн ${candidates.length} малыг нэг нэгээр эсвэл бүгдийг нь бүртгэлдээ хадгална`}
             </p>
           </div>
         </div>
@@ -334,7 +334,7 @@ export function HerdReIdPanel({
         <div className="space-y-4 border-t px-4 py-4">
           {!userId ? (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-secondary/50 p-3.5 text-xs">
-              <span>Мал тус бүрийг өөрийн профайлд хадгалж, дараагийн тооллогоор дутуу малыг мэдэгдэхийн тулд нэвтэрнэ үү.</span>
+              <span>Мал тус бүрийг хадгалж, дараагийн тооллогод дутуу малыг мэдэхийн тулд нэвтэрнэ үү.</span>
               <Button size="sm" asChild>
                 <Link to="/auth">Нэвтрэх →</Link>
               </Button>
@@ -351,10 +351,10 @@ export function HerdReIdPanel({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="flex items-center gap-1.5 text-xs font-bold text-destructive">
                       <AlertTriangle className="h-4 w-4" />
-                      Анхаар: Бүртгэлтэй {reid.missing.length} мал энэ зураг/бичлэгт харагдсангүй!
+                      Анхаар: Бүртгэлтэй {reid.missing.length} мал энэ удаад харагдсангүй!
                     </p>
                     <Link to="/account" className="text-xs font-semibold text-primary hover:underline">
-                      Профайл харах →
+                      Бүртгэл харах →
                     </Link>
                   </div>
                   <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-3">
@@ -396,7 +396,7 @@ export function HerdReIdPanel({
                 <div className="space-y-2">
                   <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    Танигдсан бүртгэлтэй мал ({reid.matched.length}) — ирц шинэчлэгдлээ
+                    Танигдсан мал ({reid.matched.length})
                   </p>
                   <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-3">
                     {reid.matched.slice(0, 9).map((m) => (
@@ -422,7 +422,7 @@ export function HerdReIdPanel({
                             {Math.round(m.similarity * 100)}% ижил
                             {m.method === "embeddinggemma" && (
                               <span className="inline-flex items-center gap-0.5 rounded bg-primary/10 px-1 py-0 text-[9px] font-semibold text-primary">
-                                <Sparkles className="h-2.5 w-2.5" /> Gemma
+                                <Sparkles className="h-2.5 w-2.5" /> Зүсээр
                               </span>
                             )}
                           </p>
@@ -438,7 +438,7 @@ export function HerdReIdPanel({
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-semibold">
-                      Профайлд бүртгэгдээгүй шинэ мал ({unregisteredCandidates.length})
+                      Бүртгэлгүй шинэ мал ({unregisteredCandidates.length})
                     </p>
                     <div className="flex items-center gap-2">
                       <Button
@@ -453,7 +453,7 @@ export function HerdReIdPanel({
                         ) : (
                           <UserPlus className="h-3.5 w-3.5" />
                         )}
-                        Бүгдийг профайлд хадгалах ({unregisteredCandidates.length})
+                        Бүгдийг хадгалах ({unregisteredCandidates.length})
                       </Button>
                     </div>
                   </div>
@@ -538,7 +538,7 @@ export function HerdReIdPanel({
 
               {enrolledIndices.size > 0 && (
                 <div className="flex items-center justify-between rounded-lg bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-200">
-                  <span>✓ {enrolledIndices.size} мал таны профайлд шинээр бүртгэгдлээ.</span>
+                  <span>✓ {enrolledIndices.size} мал бүртгэлд нэмэгдлээ.</span>
                   <Link to="/account" className="underline">
                     Миний бүртгэл дээр харах →
                   </Link>

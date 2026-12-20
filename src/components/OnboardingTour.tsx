@@ -3,10 +3,10 @@ import { ArrowLeft, ArrowRight, Check, HelpCircle, Sparkles, X } from "lucide-re
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 
-export const TOUR_STORAGE_KEY = "herdvision.onboarding.v1";
+export const TOUR_KEY_PREFIX = "herdvision.tour.v2.";
 export const TOUR_OPEN_EVENT = "herdvision:open-tour";
 
-export type TourScope = "dashboard" | "stream" | "photo" | "account";
+export type TourScope = "dashboard" | "stream" | "photo" | "account" | "auth";
 
 export interface TourStep {
   selector: string;
@@ -31,14 +31,18 @@ export interface CalloutPlacement {
   arrowLeft: number;
 }
 
+export function tourStorageKey(scope: TourScope): string {
+  return `${TOUR_KEY_PREFIX}${scope}`;
+}
+
 /** Dispatches a global event to open the interactive spotlight guide for the active screen. */
 export function openOnboardingTour(): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(TOUR_OPEN_EVENT));
 }
 
-export function resolveTourScope(pathname: string, searchStr: string): TourScope | null {
-  if (pathname.startsWith("/auth")) return null;
+export function resolveTourScope(pathname: string, searchStr: string): TourScope {
+  if (pathname.startsWith("/auth")) return "auth";
   if (pathname.startsWith("/photo")) return "photo";
   if (pathname.startsWith("/account")) return "account";
   if (pathname === "/" && /(?:^|[?&])view=stream(?:&|$)/.test(searchStr)) return "stream";
@@ -89,7 +93,7 @@ const TOUR_STEPS: Record<TourScope, TourStep[]> = {
   dashboard: [
     {
       selector: '[data-tour="home-stream-card"]',
-      title: "Камер болон бичлэгээр тоолох",
+      title: "Камер ба бичлэгээр тоолох",
       description:
         "Утасны камераар шууд бичих эсвэл бэлэн бичлэг оруулж малаа автоматаар тоолно.",
       padding: 8,
@@ -98,21 +102,21 @@ const TOUR_STEPS: Record<TourScope, TourStep[]> = {
       selector: '[data-tour="home-stream-open"]',
       title: "Тооллого эхлүүлэх",
       description:
-        "Энд дарж камер асаах болон бичлэг оруулах хэсэг рүү орно.",
+        "Энд дарж камер асаах болон бичлэг оруулах цонх руу шилжинэ.",
       padding: 6,
     },
     {
       selector: '[data-tour="home-stream-example"]',
       title: "Жишээгээр турших",
       description:
-        "Систем хэрхэн тоолдгийг бэлэн жишээн дээр туршиж үзэх боломжтой.",
+        "Бэлэн жишээн дээр систем хэрхэн тоолдгийг туршиж үзнэ.",
       padding: 6,
     },
     {
       selector: '[data-tour="home-photo-card"]',
       title: "Зургаар тоолох",
       description:
-        "Мал сүргийнхээ зургийг оруулж бог, бодоор нь ялган тоолж бүртгэнэ.",
+        "Мал сүргийнхээ зургийг оруулж бог, бодоор нь ялган тоолж, зүсээр нь бүртгэнэ.",
       padding: 8,
     },
     {
@@ -126,30 +130,37 @@ const TOUR_STEPS: Record<TourScope, TourStep[]> = {
       selector: '[data-tour="nav-user"]',
       title: "Миний бүртгэл",
       description:
-        "Нэвтэрч орсноор тооллогын түүх болон малын бүртгэлээ хадгалж хянана.",
+        "Нэвтэрч орсноор тооллогын түүх болон зүсээр бүртгэсэн малаа эндээс харна.",
       padding: 6,
     },
     {
       selector: '[data-tour="nav-help"]',
       title: "Заавар харах",
       description:
-        "Энэ товчийг дарж зааврыг хүссэн үедээ дахин нээж харна уу.",
+        "Аль ч хуудсан дээр энэ товчийг дарж тайлбар зааврыг дахин нээж харна уу.",
       padding: 6,
     },
   ],
   stream: [
     {
       selector: '[data-tour="stream-sources"]',
-      title: "Оролт сонгох",
+      title: "Тоолох хэлбэр сонгох",
       description:
-        "Камер асаах, бичлэг оруулах эсвэл жишээ үзэх горимоо эндээс сонгоно.",
+        "Камер асаах, утсан дээрх бичлэгээ оруулах эсвэл жишээ үзэх горимоо эндээс сонгоно.",
+      padding: 6,
+    },
+    {
+      selector: '[data-tour="stream-engine"]',
+      title: "Тооцоолох горим",
+      description:
+        "«Төхөөрөмж дээр» горим нь нэмэлт сервер шаардахгүйгээр утас, компьютер дээр шууд ажиллана.",
       padding: 6,
     },
     {
       selector: '[data-tour="stream-stage"]',
-      title: "Тоолох шугам тааруулах",
+      title: "Тоолох шар шугам",
       description:
-        "Шар шугамын хоёр үзүүрийг зөөж байрлуулна. Шугам давсан мал бүр давхардахгүй нэг удаа тоологдоно.",
+        "Шар шугамын хоёр үзүүрийг зөөж тааруулна. Шугам давсан мал бүр давхардахгүй нэг удаа тоологдоно.",
       padding: 6,
     },
     {
@@ -161,10 +172,17 @@ const TOUR_STEPS: Record<TourScope, TourStep[]> = {
     },
     {
       selector: '[data-tour="stream-controls"]',
-      title: "Тооллогын дүн ба хадгалалт",
+      title: "Нийт дүн ба хадгалах",
       description:
-        "Тоологдсон малын тоо энд шууд гарна. Дууссаны дараа «Дуусгах» дарж бүртгэлээ хадгална уу.",
+        "Тоологдсон малын тоо энд шууд гарна. Дууссаны дараа «Дуусгах» дарж бүртгэлдээ хадгална уу.",
       padding: 8,
+    },
+    {
+      selector: '[data-tour="stream-advanced"]',
+      title: "Нэмэлт тохиргоо",
+      description:
+        "Гаднын сервер холбох эсвэл хоёр камер зэрэг ашиглах бол эндээс тохируулна.",
+      padding: 6,
     },
   ],
   photo: [
@@ -176,34 +194,92 @@ const TOUR_STEPS: Record<TourScope, TourStep[]> = {
       padding: 8,
     },
     {
+      selector: '[data-tour="photo-actions"]',
+      title: "Зургаас тоолох",
+      description:
+        "Тоолох товчийг дарж зураг дээрх малыг автоматаар илрүүлнэ.",
+      padding: 6,
+    },
+    {
+      selector: '[data-tour="photo-markers"]',
+      title: "Тэмдэглэгээ шалгах ба засах",
+      description:
+        "Илэрсэн малыг цэг эсвэл хүрээгээр харах ба орхигдсон мал байвал «+ Мал нэмэх» дарж тэмдэглэнэ.",
+      padding: 6,
+    },
+    {
+      selector: '[data-tour="photo-reid"]',
+      title: "Зүсээр бүртгэх",
+      description:
+        "Мал тус бүрийг зүсээр нь бүртгэлдээ хадгалж, өмнөх тооллогоос дутсан мал байгаа эсэхийг тулгана.",
+      padding: 6,
+    },
+    {
       selector: '[data-tour="photo-summary"]',
       title: "Дүн шалгах ба хадгалах",
       description:
-        "Тооллогын дүн төрөл тус бүрээр энд гарна. Шаардлагатай бол тоог засаад «Тэмдэглэл хадгалах» дарна уу.",
+        "Төрөл тус бүрийн тоо болон нийт дүн энд гарна. Шаардлагатай бол тоог засаад «Тэмдэглэл хадгалах» дарна уу.",
       padding: 8,
     },
     {
-      selector: '[data-tour="nav-help"]',
-      title: "Заавар харах",
+      selector: '[data-tour="photo-switch-live"]',
+      title: "Камер, бичлэг рүү шилжих",
       description:
-        "Энэ товчийг дарж зааврыг хүссэн үедээ дахин нээж харна уу.",
+        "Камер эсвэл бичлэгээр тоолох бол энэ товчоор шууд очно.",
       padding: 6,
     },
   ],
   account: [
     {
-      selector: '[data-tour="nav-menu"]',
-      title: "Шинэ тооллого хийх",
+      selector: '[data-tour="account-header"]',
+      title: "Хэрэглэгчийн хэсэг",
       description:
-        "Дээд цэснээс камер эсвэл зургаар тоолох хэсгийг сонгоно уу.",
-      padding: 6,
+        "Таны нэр, зураг болон бүртгэлээс гарах товч энд байрлана.",
+      padding: 8,
     },
     {
-      selector: '[data-tour="nav-help"]',
-      title: "Заавар харах",
+      selector: '[data-tour="account-alerts"]',
+      title: "Дутуу малын мэдээлэл",
       description:
-        "Хуудас бүр дээр энэ товчийг дарж тайлбар зааврыг харж болно.",
-      padding: 6,
+        "Сүүлийн тооллогоор малын тоо буурсан эсвэл бүртгэлтэй мал харагдаагүй бол энд мэдэгдэнэ.",
+      padding: 8,
+    },
+    {
+      selector: '[data-tour="account-profile-form"]',
+      title: "Хувийн мэдээлэл",
+      description:
+        "Хэрэглэгчийн зургаа сонгож, овог нэр, аймаг сум, утасны дугаараа оруулаад хадгална уу.",
+      padding: 8,
+    },
+    {
+      selector: '[data-tour="account-roster"]',
+      title: "Зүсээр бүртгэсэн мал",
+      description:
+        "Зураг болон бичлэгээс хадгалсан мал тус бүрийн зүс, зураг энд харагдана. Нэрийг нь засах эсвэл төрлөөр нь шүүж харж болно.",
+      padding: 8,
+    },
+    {
+      selector: '[data-tour="account-history"]',
+      title: "Тооллогын түүх",
+      description:
+        "Өмнөх бүх тооллогын дүн, огноо, тэмдэглэл болон хадгалсан зургуудаа эндээс эргэн харна.",
+      padding: 8,
+    },
+  ],
+  auth: [
+    {
+      selector: '[data-tour="auth-form"]',
+      title: "Бүртгэлээр нэвтрэх",
+      description:
+        "И-мэйл хаяг, нууц үгээ оруулж нэвтрэх эсвэл шинээр бүртгэл үүсгэнэ үү.",
+      padding: 8,
+    },
+    {
+      selector: '[data-tour="auth-quick"]',
+      title: "Хялбар нэвтрэх",
+      description:
+        "Google хаягаараа шууд орох эсвэл бүртгүүлэлгүйгээр зочин эрхээр туршиж үзэх боломжтой.",
+      padding: 8,
     },
   ],
 };
@@ -225,6 +301,7 @@ export function OnboardingTour() {
 
   const scope = useMemo(() => resolveTourScope(pathname, searchStr), [pathname, searchStr]);
   const [open, setOpen] = useState(false);
+  const [activeScope, setActiveScope] = useState<TourScope>(scope);
   const [activeSteps, setActiveSteps] = useState<TourStep[]>([]);
   const [stepIdx, setStepIdx] = useState(0);
   const [spot, setSpot] = useState<SpotlightRect | null>(null);
@@ -232,10 +309,11 @@ export function OnboardingTour() {
   const prevRouteKey = useRef(`${pathname}?${searchStr}`);
 
   const startTourForCurrentScope = useCallback(() => {
-    if (!scope || typeof window === "undefined") return;
+    if (typeof window === "undefined") return;
     const available = queryVisibleSteps(scope);
     if (available.length === 0) return;
     setViewport({ w: window.innerWidth, h: window.innerHeight });
+    setActiveScope(scope);
     setActiveSteps(available);
     setStepIdx(0);
     setOpen(true);
@@ -244,45 +322,13 @@ export function OnboardingTour() {
   const finishTour = useCallback(() => {
     setOpen(false);
     try {
-      localStorage.setItem(TOUR_STORAGE_KEY, "done");
+      localStorage.setItem(tourStorageKey(activeScope), "done");
     } catch {
       /* ignore private mode storage errors */
     }
-  }, []);
+  }, [activeScope]);
 
-  // Auto-open on the user's very first visit to HerdVision
-  useEffect(() => {
-    if (!scope || typeof window === "undefined") return;
-    let seen = false;
-    try {
-      seen = localStorage.getItem(TOUR_STORAGE_KEY) === "done";
-    } catch {
-      seen = false;
-    }
-    if (seen) return;
-
-    const timer = window.setTimeout(() => {
-      const available = queryVisibleSteps(scope);
-      if (available.length > 0) {
-        setViewport({ w: window.innerWidth, h: window.innerHeight });
-        setActiveSteps(available);
-        setStepIdx(0);
-        setOpen(true);
-      }
-    }, 450);
-
-    return () => window.clearTimeout(timer);
-  }, [scope]);
-
-  // Listen for manual "Заавар" button clicks from the navbar
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const handler = () => startTourForCurrentScope();
-    window.addEventListener(TOUR_OPEN_EVENT, handler);
-    return () => window.removeEventListener(TOUR_OPEN_EVENT, handler);
-  }, [startTourForCurrentScope]);
-
-  // Close tour cleanly if route changes mid-walkthrough
+  // Close current tour cleanly on route transitions before checking the new page's first-visit tour
   useEffect(() => {
     const key = `${pathname}?${searchStr}`;
     if (prevRouteKey.current !== key) {
@@ -290,6 +336,52 @@ export function OnboardingTour() {
       if (open) setOpen(false);
     }
   }, [pathname, searchStr, open]);
+
+  // Auto-open on the user's first visit to each main screen (dashboard, stream, photo, account)
+  useEffect(() => {
+    if (typeof window === "undefined" || scope === "auth") return;
+    let seen = false;
+    try {
+      seen = localStorage.getItem(tourStorageKey(scope)) === "done";
+    } catch {
+      seen = false;
+    }
+    if (seen) return;
+
+    let cancelled = false;
+    let attempts = 0;
+    let timer = 0;
+
+    const tryLaunch = () => {
+      if (cancelled) return;
+      const available = queryVisibleSteps(scope);
+      if (available.length > 0) {
+        setViewport({ w: window.innerWidth, h: window.innerHeight });
+        setActiveScope(scope);
+        setActiveSteps(available);
+        setStepIdx(0);
+        setOpen(true);
+        return;
+      }
+      if (++attempts < 8) {
+        timer = window.setTimeout(tryLaunch, 350);
+      }
+    };
+
+    timer = window.setTimeout(tryLaunch, 420);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [scope]);
+
+  // Listen for manual "Заавар" button clicks from the navbar or page headers
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handler = () => startTourForCurrentScope();
+    window.addEventListener(TOUR_OPEN_EVENT, handler);
+    return () => window.removeEventListener(TOUR_OPEN_EVENT, handler);
+  }, [startTourForCurrentScope]);
 
   const currentStep = open ? activeSteps[stepIdx] : undefined;
 
@@ -328,7 +420,6 @@ export function OnboardingTour() {
     }
     measure();
 
-    // Track smooth scroll animation for ~420ms so spotlight glides right onto target
     let raf = 0;
     const t0 = performance.now();
     const settle = (now: number) => {
@@ -352,7 +443,7 @@ export function OnboardingTour() {
     };
   }, [open, currentStep]);
 
-  // Keyboard navigation (Right / Enter = Next, Left = Back, Escape = Skip)
+  // Keyboard navigation (Right = Next, Left = Back, Escape = Skip)
   useEffect(() => {
     if (!open || typeof window === "undefined") return;
     const onKey = (e: KeyboardEvent) => {
@@ -383,7 +474,7 @@ export function OnboardingTour() {
       className="fixed inset-0 z-50"
       role="dialog"
       aria-modal="true"
-      aria-label="Системийн танилцуулга заавар"
+      aria-label="Хэрэглэх заавар"
     >
       {/* Click shield so background buttons aren't accidentally triggered mid-tour */}
       <div className="fixed inset-0" onClick={finishTour} aria-hidden="true" />
@@ -408,7 +499,7 @@ export function OnboardingTour() {
         />
       )}
 
-      {/* Floating Herder-Friendly Callout Card */}
+      {/* Floating Callout Card */}
       <div
         className="fixed z-10 rounded-2xl border border-primary/25 bg-card p-4 text-card-foreground shadow-2xl transition-all duration-300 ease-out sm:p-5"
         style={{
@@ -515,11 +606,11 @@ export function TourTriggerButton() {
       type="button"
       data-tour="nav-help"
       onClick={openOnboardingTour}
-      title="Хуудасны заавар харах"
+      title="Энэ хуудасны зааврыг харах"
       className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-primary/25 bg-primary/5 px-2 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/15 sm:px-2.5"
     >
       <HelpCircle className="h-3.5 w-3.5 shrink-0" />
-      <span className="hidden lg:inline">Заавар</span>
+      <span className="hidden min-[520px]:inline">Заавар</span>
     </button>
   );
 }

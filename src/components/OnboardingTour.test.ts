@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { computeCalloutPlacement, resolveTourScope } from "./OnboardingTour";
+import { computeCalloutPlacement, resolveTourScope, tourStorageKey } from "./OnboardingTour";
 
 describe("OnboardingTour scope & responsive callout placement", () => {
-  it("resolves the correct tour scope across dashboard, stream workspace, photo, account, and skips auth", () => {
+  it("resolves a dedicated tour scope for every screen including profile and sign-in", () => {
     expect(resolveTourScope("/", "")).toBe("dashboard");
     expect(resolveTourScope("/", "?view=stream&mode=camera")).toBe("stream");
     expect(resolveTourScope("/photo", "")).toBe("photo");
     expect(resolveTourScope("/account", "")).toBe("account");
-    expect(resolveTourScope("/auth", "")).toBeNull();
+    expect(resolveTourScope("/auth", "")).toBe("auth");
+    expect(tourStorageKey("account")).toBe("herdvision.tour.v2.account");
   });
 
   it("places callout below upper targets, above lower targets, and bottom-docks tall mobile targets within viewport bounds", () => {

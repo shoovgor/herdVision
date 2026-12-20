@@ -628,9 +628,9 @@ function PhotoCounting() {
           <h1 className="mt-1 text-3xl font-semibold md:text-4xl">Зургаар тоолох</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" asChild>
+          <Button variant="outline" asChild data-tour="photo-switch-live">
             <Link to="/" search={{ view: "stream" }}>
-              <Camera className="h-4 w-4" /> Шууд тоолох
+              <Camera className="h-4 w-4" /> Камер, бичлэгээр тоолох
             </Link>
           </Button>
         </div>
@@ -874,12 +874,12 @@ function PhotoCounting() {
 
           {/* Box display & confidence controls */}
           {detections.length > 0 && (
-            <div className="space-y-2 rounded-lg border bg-card/80 px-3.5 py-2.5 text-xs">
+            <div data-tour="photo-markers" className="space-y-2 rounded-lg border bg-card/80 px-3.5 py-2.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
                   <label htmlFor="conf-slider" className="font-medium text-foreground whitespace-nowrap">
-                    Итгэлцэл: {Math.round(minConf * 100)}%+
+                    Итгэлийн түвшин: {Math.round(minConf * 100)}%+
                   </label>
                   <input
                     id="conf-slider"
@@ -1016,7 +1016,7 @@ function PhotoCounting() {
           )}
 
           {file && (
-            <div className="flex flex-wrap items-center gap-3">
+            <div data-tour="photo-actions" className="flex flex-wrap items-center gap-3">
               {serviceUrl.trim() ? (
                 <>
                   <Button
@@ -1031,7 +1031,7 @@ function PhotoCounting() {
                     ) : (
                       <Wifi className="h-4 w-4" />
                     )}
-                    {detections.length > 0 ? "Дахин тоолох (YOLO)" : "YOLO серверээр тоолох"}
+                    {detections.length > 0 ? "Сервероор дахин тоолох" : "Сервер ашиглан тоолох"}
                   </Button>
 
                   <Button
@@ -1056,7 +1056,7 @@ function PhotoCounting() {
                     ) : (
                       <ScanSearch className="h-4 w-4" />
                     )}
-                    {detections.length > 0 ? "Дахин тоолох (Browser CV)" : "Зургаас мал тоолох"}
+                    {detections.length > 0 ? "Дахин тоолох" : "Зургаас мал тоолох"}
                   </Button>
 
                   <Button
@@ -1066,7 +1066,7 @@ function PhotoCounting() {
                     title="YOLO11x + EmbeddingGemma 2 сервер ашиглан тоолох"
                     className="gap-1.5"
                   >
-                    <Wifi className="h-4 w-4 text-primary" /> YOLO серверээр тоолох
+                    <Wifi className="h-4 w-4 text-primary" /> Сервер ашиглан тоолох
                   </Button>
                 </>
               )}
@@ -1173,14 +1173,16 @@ function PhotoCounting() {
                 <CheckCircle2 className="h-4 w-4" /> Нийт {visibleDetections.length} мал амжилттай илрүүлж хүрээллээ. Хүрээ дээр хулгана аваачиж шалгах эсвэл × дарж хасаж болно.
               </p>
 
-              <HerdReIdPanel
-                key={`reid-${photoLoaded}`}
-                userId={user?.id ?? null}
-                sourceElement={photoImgRef.current}
-                detections={visibleDetections}
-                currentAnimals={reidCurrentAnimals}
-                onHoverDetection={setHoveredIdx}
-              />
+              <div data-tour="photo-reid">
+                <HerdReIdPanel
+                  key={`reid-${photoLoaded}`}
+                  userId={user?.id ?? null}
+                  sourceElement={photoImgRef.current}
+                  detections={visibleDetections}
+                  currentAnimals={reidCurrentAnimals}
+                  onHoverDetection={setHoveredIdx}
+                />
+              </div>
             </>
           )}
 

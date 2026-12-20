@@ -158,7 +158,7 @@ function AuthPage() {
           to="/"
           className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
-          <Home className="h-3.5 w-3.5" /> Үндсэн цэс рүү буцах
+          <Home className="h-3.5 w-3.5" /> Нүүр хуудас руу буцах
         </Link>
       </div>
       <p className="text-sm font-semibold uppercase tracking-widest text-accent">HerdVision</p>
@@ -166,7 +166,7 @@ function AuthPage() {
         {isSignUp ? "Шинэ хэрэглэгчийн бүртгэл" : "Системд нэвтрэх"}
       </h1>
       <p className="mt-2 text-sm text-muted-foreground">
-        Мал сүргийн тоо толгой, зүсний хувийн бүртгэлийг найдвартай хадгалж хянах хэсэг.
+        Тооллогын түүх болон малынхаа бүртгэлийг хадгалахын тулд нэвтэрнэ үү.
       </p>
 
       {error && (
@@ -180,13 +180,13 @@ function AuthPage() {
         </p>
       )}
 
-      <form onSubmit={handleEmailAuth} noValidate className="mt-6 space-y-4">
+      <form data-tour="auth-form" onSubmit={handleEmailAuth} noValidate className="mt-6 space-y-4">
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <Label htmlFor="email">Цахим шуудангийн хаяг</Label>
+            <Label htmlFor="email">И-мэйл хаяг</Label>
             {email.trim().length > 0 && !emailErr && (
               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600">
-                <CheckCircle2 className="h-3 w-3" /> Баталгаажсан бүтэц
+                <CheckCircle2 className="h-3 w-3" /> Зөв байна
               </span>
             )}
           </div>
@@ -293,7 +293,7 @@ function AuthPage() {
         </div>
       </div>
 
-      <div className="space-y-2.5">
+      <div data-tour="auth-quick" className="space-y-2.5">
         <button
           type="button"
           onClick={signInGoogle}
@@ -301,7 +301,7 @@ function AuthPage() {
           className="flex h-11 w-full items-center justify-center gap-2.5 rounded-lg border border-[#747775] bg-white px-3 text-sm font-medium text-[#1F1F1F] transition-colors hover:bg-[#f7f7f7] disabled:opacity-60"
         >
           <GoogleMark />
-          Google бүртгэлээр нэвтрэх
+          Google хаягаар нэвтрэх
         </button>
 
         <Button
@@ -311,7 +311,7 @@ function AuthPage() {
           disabled={busy}
           className="w-full"
         >
-          Туршилтын зочин эрхээр нэвтрэх
+          Зочноор нэвтрэх
         </Button>
       </div>
 
@@ -326,7 +326,7 @@ function AuthPage() {
           }}
           className="text-primary hover:underline"
         >
-          {isSignUp ? "Бүртгэлтэй хэрэглэгч бол энд дарж нэвтэрнэ үү" : "Шинээр бүртгэл үүсгэх"}
+          {isSignUp ? "Бүртгэлтэй бол энд дарж нэвтэрнэ үү" : "Шинээр бүртгүүлэх"}
         </button>
       </div>
     </main>
